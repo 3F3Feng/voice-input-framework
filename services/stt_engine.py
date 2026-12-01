@@ -22,6 +22,8 @@ project_dir = Path(__file__).parent.parent
 if str(project_dir) not in sys.path:
     sys.path.insert(0, str(project_dir))
 
+from services import vad, vocabulary
+from services.vad import SPEECH_CERTAIN, SPEECH_IMPOSSIBLE, SPEECH_LIKELY
 from shared.constants import AUDIO_SAMPLE_RATE
 from shared.i18n import bi, en_of, exc_bilingual
 from shared.model_registry import IS_APPLE_SILICON, MODELS_CONFIG, get_default_model
@@ -106,13 +108,24 @@ class HealthStatus(BaseModel):
 # Qwen3-ASR-0.6B 得到 "The.",10 秒正弦波送进 whisper-tiny 得到
 # "Thank you so much for watching." —— 这些字会被原样敲进用户的文档。
 #
-# 两道闸:先按能量判静音,静音就不跑模型;跑完再挡一小撮公认的幻觉句
-# (整句完全匹配才挡,真说出来的话不会被误伤)。
+# 四道闸,原则是**宁可放过也不能吃掉真说的话**:
+#   1. 人声检测(services/vad.py):肯定没人说话的不跑模型(`nobody_spoke`)。
+#   2. 检测器拿不准的,先不替模型填语言跑一次(`STTEngine._listen`):指定语言时我们预填
+#      `language Chinese<asr_text>`,等于拿掉了模型报 `language None`(没人说话)的机会。
+#   3. 结果整句都是从上下文(热词、上一段末尾)里抄的,再听几遍核实。
+#   4. 跑完再挡一小撮公认的幻觉句(整句完全匹配才挡,真说出来的话不会被误伤)。
 
-#: 均方根低于它、并且峰值也低于下面那个,才算静音。两个条件都要满足:只看均方根
+#: 均方根低于它、并且峰值也低于下面那个,算「很安静」。两个条件都要满足:只看均方根
 #: 会把「轻声说了一两个字、其余全是停顿」也判成静音。
+#:
+#: 以前很安静就直接判静音,于是录音电平低的麦克风说了话也没有字:FLEURS 的 100 句真人朗读
+#: 里有 27 句在这条线以下,而识别模型照样听得清(它的特征和响度无关)。现在很安静的也让检测器
+#: 听,只是要有把握(`SPEECH_CERTAIN`)才放行——很轻的滴答声、咳嗽不该再放进来。
 SILENCE_RMS_DBFS = -55.0
 SILENCE_PEAK_DBFS = -35.0
+
+#: 自动检测语言时会报「没有人说话」的识别模型。核实就靠它:不填语言再听一遍。
+_REPORTS_NO_SPEECH = ("qwen_asr_gguf", "qwen_asr_mlx_native")
 
 _HALLUCINATIONS = {
     "the",
@@ -135,7 +148,7 @@ _HALLUCINATIONS = {
 
 
 def is_silent(audio) -> bool:
-    """整段音频是不是静音(float32,范围 -1..1)。"""
+    """整段音频是不是很安静(float32,范围 -1..1)。只看能量,不管像不像人声。"""
     import numpy as np
 
     if audio.size == 0:
@@ -149,16 +162,35 @@ def is_silent(audio) -> bool:
     return dbfs(rms) < SILENCE_RMS_DBFS and dbfs(peak) < SILENCE_PEAK_DBFS
 
 
+#: 喘气、咳嗽、点鼠标被写成的字。只在检测器也觉得不像说话时才当成噪声丢掉——真说的「嗯」
+#: 检测器认得出来(-50 dBFS 的 0.87 以上,合成的气声也有 0.59)。
+#: 「啊」不在里面:很轻的「啊」和气声的「啊」只有 0.40–0.46,会被误伤;少挡两条喘气声可以接受。
+_INTERJECTION_CHARS = frozenset("嗯呼咳哈哦呃唉哎诶呵嘿唔噢哼嘶")
+_INTERJECTION_WORDS = frozenset({"oh", "ah", "mm", "hmm", "uh", "um"})
+
+
+def is_interjection(text: str) -> bool:
+    """整句只是「呼,呼」「嗯」「Oh」这种声音词。"""
+    plain = vocabulary.bare(text)
+    return bool(plain) and (
+        all(ch in _INTERJECTION_CHARS for ch in plain) or plain in _INTERJECTION_WORDS
+    )
+
+
+def nobody_spoke(audio, heard: float | None) -> bool:
+    """这段录音肯定没有人说话吗。`heard` 是人声检测的结果(vad.speech_probability)。
+
+    检测器用不了(None)时退回只看能量的老办法。
+    """
+    quiet = is_silent(audio)
+    if heard is None:
+        return quiet
+    return heard < (SPEECH_CERTAIN if quiet else SPEECH_IMPOSSIBLE)
+
+
 def is_hallucination(text: str) -> bool:
     """整句是不是公认的静音幻觉。只做整句匹配,忽略大小写、空白和标点。"""
-    import unicodedata
-
-    normalized = "".join(
-        ch
-        for ch in text.lower()
-        if not ch.isspace() and not unicodedata.category(ch).startswith("P")
-    )
-    return normalized in _HALLUCINATIONS
+    return vocabulary.bare(text) in _HALLUCINATIONS
 
 
 def _infer_sync(
@@ -272,6 +304,16 @@ def resolve_language(
         return code
     # Qwen3-ASR:认不出的就原样交给它,mlx-audio 自己还会再按名字匹配一次。
     return QWEN_LANGUAGE_NAMES.get(code, lang)
+
+
+def _same_language(a: str | None, b: str | None) -> bool:
+    """两种写法说的是不是同一种语言(「Chinese」和「zh」)。"""
+
+    def code(x: str | None) -> str:
+        lower = (x or "").strip().lower()
+        return _CODE_BY_QWEN_NAME.get(lower, lower)
+
+    return bool(a) and code(a) == code(b)
 
 
 def _whisper_supports_yue(model_info: dict[str, Any] | None) -> bool:
@@ -623,8 +665,12 @@ class STTEngine:
             audio_array = audio_array.astype(np.float32) / 32768.0
             sample_rate = AUDIO_SAMPLE_RATE
 
-            if is_silent(audio_array):
-                logger.info("Audio is silent, skipping model")
+            # 人声检测也放到模型线程上:几十毫秒的矩阵运算,不该占着事件循环。
+            heard = await asyncio.get_running_loop().run_in_executor(
+                self._model_thread, vad.speech_probability, audio_array, SPEECH_CERTAIN
+            )
+            if nobody_spoke(audio_array, heard):
+                logger.info(f"Nobody spoke (speech probability {heard}), skipping model")
                 return TranscriptionResult(
                     text="",
                     language=language,
@@ -652,22 +698,17 @@ class STTEngine:
                 )
                 text, detected_lang = result.text, result.language
             else:
-                # 其余引擎都是同步调用,放到模型线程上跑(MLX 必须和加载同一线程)。
-                loop = asyncio.get_running_loop()
-                text, detected_lang = await loop.run_in_executor(
-                    self._model_thread,
-                    _infer_sync,
-                    model,
-                    model_type,
-                    audio_array,
-                    sample_rate,
-                    lang,
-                    context,
+                text, detected_lang = await self._listen(
+                    model, model_type, audio_array, sample_rate, lang, context, heard
                 )
                 detected_lang = detected_lang or lang or language
             text = text.strip()
             if is_hallucination(text):
                 logger.info(f"Dropping hallucinated transcript: {text!r}")
+                text = ""
+            elif heard is not None and heard < SPEECH_LIKELY and is_interjection(text):
+                # 喘气、点鼠标会被写成「呼,呼」「嗯」;检测器也觉得不像说话,就不要了
+                logger.info(f"Dropping a noise written as {text!r} (probability {heard:.2f})")
                 text = ""
 
             latency = (time.time() - start_time) * 1000
@@ -683,6 +724,91 @@ class STTEngine:
             self.failed_requests += 1
             logger.error(f"Transcription error: {e}", exc_info=True)
             raise
+
+    async def _listen(
+        self,
+        model,
+        model_type: str | None,
+        audio,
+        sample_rate: int,
+        lang: str | None,
+        context: str | None,
+        heard: float | None,
+    ) -> tuple[str, str | None]:
+        """识别一次,必要时核实「真的有人说话吗」。返回 (文本, 识别出的语言)。
+
+        同步的引擎放到模型线程上跑(MLX 必须和加载同一线程)。核实用的是同一个办法:不替模型填
+        语言再听一遍,没人说话它会报 `language None`,文本是空的。平常说话(`heard` 够高、结果
+        不是从上下文里抄的)只跑一遍,和以前一样。
+        """
+        loop = asyncio.get_running_loop()
+
+        async def run(language: str | None, ctx: str | None) -> tuple[str, str | None]:
+            return await loop.run_in_executor(
+                self._model_thread,
+                _infer_sync,
+                model,
+                model_type,
+                audio,
+                sample_rate,
+                language,
+                ctx,
+            )
+
+        if lang is None or model_type not in _REPORTS_NO_SPEECH:
+            return await run(lang, context)
+
+        certain = heard is None or heard >= SPEECH_CERTAIN
+        likely = heard is None or heard >= SPEECH_LIKELY
+
+        def is_echo(text: str) -> bool:
+            return vocabulary.is_context_echo(text, context)
+
+        async def without_context() -> tuple[str, str | None]:
+            """不给上下文,它就没有东西可抄。先不填语言;认成了别的语言才按指定的来。"""
+            result = await run(None, None)
+            if not result[0].strip() or _same_language(result[1], lang):
+                return result
+            return await run(lang, None) if likely else ("", None)
+
+        async def confirmed(text: str, spoken: str | None, unprompted: str):
+            """整句都是从上下文里抄的,核实是不是回声:是就换成去掉上下文听到的。
+
+            真的只说了一两个热词、把上一句又说了一遍,也是整句都在上下文里,所以要核实:不填语言
+            (`unprompted`)就什么都没听到,或者不给上下文听到的短得多,才是回声。句子越长,两遍的
+            长度越该接近:真说的是「把樱花」、模型却抄了五个字长的热词表(实测)也得看得出来。
+            """
+            again = await without_context()
+            length = vocabulary.spoken_length(text)
+            ratio = 1.25 if length >= 4 else 2.0
+            if not unprompted.strip() or vocabulary.spoken_length(again[0]) * ratio <= length:
+                logger.info(f"Dropping an echo of the context ({len(text)} characters)")
+                return again
+            return text, spoken
+
+        # 检测器拿不准的:先让模型自己说有没有人声。它认出来的语言和指定的一样时,这一遍就是
+        # 最终结果(填不填语言,后面写出来的字一样),一点不多花时间。
+        # 只对量化版 Qwen3-ASR 这么做:MLX 版没有机器可量,不拿「自动检测会不会漏掉轻声」冒险。
+        if not certain and model_type == "qwen_asr_gguf":
+            text, spoken = await run(None, context)
+            unprompted = text.strip()
+            if not unprompted:
+                # 给了热词,很短的一个字会被它说成没有,所以去掉上下文再问一遍才算数
+                if context:
+                    text, spoken = await without_context()
+            elif is_echo(text) or not _same_language(spoken, lang):
+                text, spoken = await run(lang, context)
+                if is_echo(text):
+                    text, spoken = await confirmed(text, spoken, unprompted)
+            if not text.strip():
+                logger.info(f"The model heard no speech either (probability {heard:.2f})")
+            return text, spoken
+
+        text, spoken = await run(lang, context)
+        if is_echo(text):
+            unprompted, _ = await run(None, context)
+            return await confirmed(text, spoken, unprompted)
+        return text, spoken
 
     def is_loading(self) -> bool:
         return self._loading

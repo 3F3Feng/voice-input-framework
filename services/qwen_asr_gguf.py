@@ -26,6 +26,7 @@ import re
 import wave
 from typing import Any
 
+from services import vad
 from shared.i18n import bi
 
 logger = logging.getLogger("stt-server")
@@ -243,7 +244,14 @@ class QwenASRGguf:
         """
         texts: list[str] = []
         spoken: str | None = None
-        for piece in split_long(audio, sample_rate):
+        pieces = split_long(audio, sample_rate)
+        for piece in pieces:
+            # 整段录音有人说话,不等于切出来的每一段都有(会议录音里长长的冷场)。没有的那段
+            # 不能送进去:指定了语言时模型会把热词表抄出来,夹在前后两段真话中间。
+            if len(pieces) > 1:
+                heard = vad.speech_probability(piece, vad.SPEECH_IMPOSSIBLE)
+                if heard is not None and heard < vad.SPEECH_IMPOSSIBLE:
+                    continue
             text, lang = self._transcribe_piece(piece, sample_rate, language, context)
             if text:
                 texts.append(text)

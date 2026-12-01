@@ -5,3 +5,6 @@
 *.bin filter=lfs diff=lfs merge=lfs -text
 *.pt filter=lfs diff=lfs merge=lfs -text
 *.pth filter=lfs diff=lfs merge=lfs -text
+# 人声检测的权重(1.2 MB)直接进 git,不走 LFS:没装 git-lfs 的机器(「更新服务」、CI、
+# GitHub 的压缩包)拉到的会是一个指针文件,检测器就用不了。
+services/assets/silero_vad/silero_vad_16k.safetensors -filter -diff -merge -text
