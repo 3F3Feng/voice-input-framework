@@ -126,6 +126,12 @@ class TestGenerate:
         assert result.accepted == 0 and result.drafted > 0
         assert decoder.cache == PROMPT + [1, 7, 8]
 
+    def test_drafts_continue_from_where_the_copying_got_to(self):
+        """「的」「,」这种到处都是的 token:从已经抄到的地方往后找,不从头找"""
+        result, decoder = run([5, 1, 8, 5, 2], [5, 1, 5, 2, 5, 3], draft_tokens=1)
+        assert result.tokens == [5, 1, 8, 5, 2]
+        assert decoder.batches == [[5, 1], [8], [5, 2]]
+
     def test_no_draft(self):
         """原文里找不到:和普通的生成一样,一次一个"""
         result, decoder = run([11, 12, 13], [1, 2, 3])
