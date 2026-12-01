@@ -239,6 +239,7 @@ class TestLlamaCppAccelerator:
         )
         backend = srv.LlamaCppBackend()
         monkeypatch.setattr(backend, "N_GPU_LAYERS", layers)
+        monkeypatch.setattr(backend, "DRAFT_TOKENS", None)  # 没设 VIF_LLM_PROMPT_LOOKUP
         return backend, opened
 
     def test_gpu_build_puts_every_layer_on_the_gpu(self, monkeypatch):
@@ -247,6 +248,7 @@ class TestLlamaCppAccelerator:
         backend.load("org/repo/file.gguf")
         assert opened == [-1]
         assert (backend.accelerator, backend.accelerator_note) == ("gpu", None)
+        assert backend.draft_tokens() == 0  # prompt lookup 在显卡上默认不开
 
     def test_gpu_load_failure_falls_back_to_cpu_and_says_why(self, monkeypatch):
         backend, opened = self.backend(monkeypatch, has_gpu=True, gpu_fails=True)
@@ -255,6 +257,7 @@ class TestLlamaCppAccelerator:
         assert backend.accelerator == "cpu"
         assert "3400 MiB" in backend.accelerator_note
         assert "CPU" in backend.accelerator_note
+        assert backend.draft_tokens() > 0  # 退回 CPU 的也算 CPU,prompt lookup 开着
 
     def test_cpu_build_runs_on_cpu_and_points_at_the_gpu_install(self, monkeypatch):
         backend, opened = self.backend(monkeypatch, has_gpu=False)

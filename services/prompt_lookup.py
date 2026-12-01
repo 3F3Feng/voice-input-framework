@@ -37,6 +37,18 @@ DRAFT_TOKENS = 10
 MAX_NGRAM = 3
 
 
+def parse_setting(value: str | None) -> int | None:
+    """`VIF_LLM_PROMPT_LOOKUP` 的值 → 草稿长度;没设、是空的、不是数字时为 None(自动)。"""
+    text = (value or "").strip()
+    if not text:
+        return None
+    try:
+        return int(text)
+    except ValueError:
+        logger.warning(f"VIF_LLM_PROMPT_LOOKUP={text!r} is not a number; ignoring it")
+        return None
+
+
 class LookupUnavailable(RuntimeError):
     """这个模型 / 这版 llama-cpp-python 用不了 prompt lookup。还没动过模型的状态。"""
 

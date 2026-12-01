@@ -73,6 +73,15 @@ def run(output, source, draft_tokens=10, max_tokens=500, stops=(), pieces=None):
     return result, decoder
 
 
+class TestSetting:
+    @pytest.mark.parametrize(
+        "value, expected",
+        [(None, None), ("", None), ("  ", None), ("0", 0), ("10", 10), (" 6 ", 6), ("on", None)],
+    )
+    def test_parse(self, value, expected):
+        assert pl.parse_setting(value) == expected
+
+
 class TestFindDraft:
     def test_continues_after_the_last_token(self):
         assert pl.find_draft([1, 2, 3, 4, 5], [1, 2], 0, 2) == (2, [3, 4])
@@ -502,6 +511,39 @@ class TestBackend:
         api.decodes.clear()
         b.generate(llm, CHAT, [{"role": "system", "content": "换了"}, MESSAGES[1]], "abc")
         assert api.decodes[:2] == [LLAMA_PROMPT[:4], LLAMA_PROMPT[4:]]  # 换了:整段重算
+
+    @pytest.mark.parametrize(
+        "accelerator, configured, expected",
+        [
+            ("cpu", None, pl.DRAFT_TOKENS),  # 没设:只在 CPU 上开
+            ("gpu", None, 0),
+            (None, None, 0),  # 还没加载过,不知道在哪
+            ("gpu", 6, 6),  # 设了就听它的,两边都能开能关
+            ("cpu", 6, 6),
+            ("cpu", 0, 0),
+            ("gpu", 0, 0),
+            ("cpu", -1, 0),
+        ],
+    )
+    def test_default_follows_the_device_and_the_env_var_wins(
+        self, monkeypatch, accelerator, configured, expected
+    ):
+        import services.llm_server as srv
+
+        b = srv.LlamaCppBackend()
+        monkeypatch.setattr(b, "accelerator", accelerator)
+        monkeypatch.setattr(b, "DRAFT_TOKENS", configured)
+        assert b.draft_tokens() == expected
+
+    def test_off_on_the_gpu_and_on_after_falling_back_to_the_cpu(self, served, monkeypatch):
+        """同一个后端:在显卡上走老路,显存不够退回 CPU 之后走批量解码"""
+        b, llm, api = served
+        monkeypatch.setattr(type(b), "DRAFT_TOKENS", None)
+        b.accelerator = "gpu"
+        assert b.generate(llm, CHAT, MESSAGES, "abc") == ("plain", False)
+        assert api.decodes == []
+        b.accelerator = "cpu"
+        assert b.generate(llm, CHAT, MESSAGES, "abc") == ("abc", False)
 
     def test_turned_off_goes_the_old_way(self, served, monkeypatch):
         b, llm, api = served

@@ -934,7 +934,8 @@ class LlamaCppBackend:
     #: 放到 GPU 上的层数,-1 = 全部。CPU 版的 llama.cpp 会忽略它,所以默认全放。
     N_GPU_LAYERS = int(os.getenv("VIF_LLM_GPU_LAYERS", "-1"))
     #: prompt lookup 的草稿长度(见 services/prompt_lookup.py),0 = 不用。
-    DRAFT_TOKENS = int(os.getenv("VIF_LLM_PROMPT_LOOKUP", str(prompt_lookup.DRAFT_TOKENS)))
+    #: None = 没设,按模型跑在哪定(见 `draft_tokens`)。
+    DRAFT_TOKENS: int | None = prompt_lookup.parse_setting(os.getenv("VIF_LLM_PROMPT_LOOKUP"))
     #: 以文字形式出现时也要停下来的标记(模型自己的结束符另外认)。
     STOPS = ["<|im_end|>", "<|endoftext|>"]
 
@@ -981,6 +982,18 @@ class LlamaCppBackend:
             except Exception as e:  # noqa: BLE001
                 logger.debug(f"hardware plan unavailable: {e}")
         return self.N_GPU_LAYERS, None
+
+    def draft_tokens(self) -> int:
+        """prompt lookup 的草稿长度,0 = 不用。`VIF_LLM_PROMPT_LOOKUP` 设了就听它的。
+
+        没设时只在 CPU 上开(显存不够退回 CPU 的也算)。一次算一批和一次算一个的结果
+        有细微出入,而 GPU 上两条路的出入明显比 CPU 上大:量出来的几句边缘句子里,
+        E4B 会把「原因」换成「理由」,E2B 有一句把「500 元、周三」写成提示词示例里的
+        「800 元、周四」。GPU 上省的只是约 50 毫秒,值不回;CPU 上省零点几秒。
+        """
+        if self.DRAFT_TOKENS is not None:
+            return max(0, self.DRAFT_TOKENS)
+        return prompt_lookup.DRAFT_TOKENS if self.accelerator == "cpu" else 0
 
     @staticmethod
     def split_ref(model_id: str) -> tuple[str, str]:
@@ -1055,6 +1068,8 @@ class LlamaCppBackend:
                 )
         logger.info(f"llama.cpp model on {self.accelerator.upper()}")
         self._lookup_error = None
+        draft = self.draft_tokens()
+        logger.info(f"prompt lookup: {f'on, up to {draft} draft tokens' if draft else 'off'}")
         return llm, GGUFChatTemplate.from_llama(llm)
 
     def release(self) -> None:
@@ -1091,13 +1106,12 @@ class LlamaCppBackend:
         # 模板自己渲染了 BOS(Gemma)时交 token 而不是字符串:交字符串 llama.cpp 会再加
         # 一个,开头两个 BOS —— 它自己都警告「会降低回答质量」。交 token 就原样用。
         has_bos = tokens[:1] == [model.token_bos()]
-        if self.DRAFT_TOKENS > 0 and self._lookup_error is None:
+        draft = self.draft_tokens()
+        if draft > 0 and self._lookup_error is None:
             # 加不加 BOS 由模型的设置定的那些(add_bos=True 就是「按设置来」)
             full = tokens if has_bos else model.tokenize(prompt.encode("utf-8"), special=True)
             try:
-                return prompt_lookup.complete(
-                    model, full, source, max_tokens, self.STOPS, self.DRAFT_TOKENS
-                )
+                return prompt_lookup.complete(model, full, source, max_tokens, self.STOPS, draft)
             except prompt_lookup.LookupUnavailable as e:
                 self._lookup_error = str(e)
                 logger.info(f"prompt lookup is not available, decoding token by token: {e}")

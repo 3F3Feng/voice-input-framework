@@ -182,7 +182,7 @@ jobs:
 
           # 后处理走的批量解码(services/prompt_lookup.py)用的是 llama.cpp 的底层接口,单元测试里
           # 是假的。这里在真的库上跑:拿逐个生成的结果当「原文」,批量解码出来的应当一样,
-          # 而且草稿真的被收下了。
+          # 而且草稿真的被收下了。直接调,不看 VIF_LLM_PROMPT_LOOKUP 的默认值(显卡上默认是关的)。
           from services import prompt_lookup
 
           prompt = llm.tokenize(b"Once upon a time")
