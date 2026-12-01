@@ -935,7 +935,6 @@ class LlamaCppBackend:
     N_GPU_LAYERS = int(os.getenv("VIF_LLM_GPU_LAYERS", "-1"))
     #: prompt lookup 的草稿长度(见 services/prompt_lookup.py),0 = 不用。
     DRAFT_TOKENS = int(os.getenv("VIF_LLM_PROMPT_LOOKUP", str(prompt_lookup.DRAFT_TOKENS)))
-    FLASH_ATTN = os.getenv("VIF_LLM_FLASH_ATTN", "1") not in ("0", "false", "off")
     #: 以文字形式出现时也要停下来的标记(模型自己的结束符另外认)。
     STOPS = ["<|im_end|>", "<|endoftext|>"]
 
@@ -1009,7 +1008,8 @@ class LlamaCppBackend:
                 model_path=path,
                 n_ctx=self.N_CTX,
                 n_gpu_layers=gpu_layers,
-                flash_attn=self.FLASH_ATTN,
+                # 不开 flash_attn(2026-12 量过,见 CHANGELOG-server.md 2.10.0):E4B 的分数没变、
+                # 快 5%–8%,E2B 的聊天预设退了 4 例;为它再按模型、按显卡分开不值得。
                 verbose=False,
             )
 

@@ -17,6 +17,7 @@
 | `VIF_LLM_BACKEND` | 自动 | LLM 推理后端：`mlx` 或 `llamacpp`。不设时 Apple 芯片用 MLX，其它平台用 llama.cpp |
 | `VIF_LLM_CTX` | 8192 | llama.cpp 后端的上下文窗口（token） |
 | `VIF_LLM_GPU_LAYERS` | 按硬件 | llama.cpp 后端放到显卡上的层数，-1 为全部，0 为只用 CPU。不设时全部放显卡，只有显存只够放识别模型的机器上是 0；装的是 CPU 版时没有作用 |
+| `VIF_LLM_PROMPT_LOOKUP` | 10 | llama.cpp 后端一次最多拿原文里的几个 token 当草稿（见 `services/prompt_lookup.py`），0 为不用、逐个生成 |
 | `VIF_DEVICE` / `VIF_DTYPE` | 自动 | PyTorch 引擎（Whisper 系）用的设备 `cpu\|cuda\|mps\|xpu` 和精度 `float16\|bfloat16\|float32`；一般不用设 |
 | `VIF_API_TOKEN` | 未设置 | 访问令牌。设了之后除 `/health` 外的请求都要带 `Authorization: Bearer <令牌>`（WebSocket 也可用 `?token=`）。STT 和 LLM 两个服务要设同一个值 |
 | `VIF_CORS_ORIGINS` | 桌面客户端的几个来源 | 允许的跨域来源，逗号分隔。只有自己写网页调接口时才需要加 |

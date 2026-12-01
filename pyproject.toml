@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "voice-input-framework"
-version = "2.8.2"
+version = "2.10.0"
 description = "Voice Input Framework - 跨平台语音识别与 LLM 后处理"
 readme = "README.md"
 license = {text = "MIT"}
@@ -113,16 +113,16 @@ xpu = [
 # architecture(那时服务会退回 Qwen3.5-2B,它要 0.3.17 以上)。模板渲染用的 jinja2
 # 是 llama-cpp-python 自带的依赖。
 llm-cpp = [
-    "llama-cpp-python>=0.3.25",
+    "llama-cpp-python>=0.3.25,<0.3.38",
     "huggingface-hub>=0.24.0",
 ]
 # 显卡版只有 Windows / Linux 的包(macOS 上是 Metal,见下面 sources 的说明)。
 llm-cpp-vulkan = [
-    "llama-cpp-python>=0.3.25; sys_platform != 'darwin'",
+    "llama-cpp-python>=0.3.25,<0.3.38; sys_platform != 'darwin'",
     "huggingface-hub>=0.24.0",
 ]
 llm-cpp-cuda = [
-    "llama-cpp-python>=0.3.25; sys_platform != 'darwin'",
+    "llama-cpp-python>=0.3.25,<0.3.38; sys_platform != 'darwin'",
     "huggingface-hub>=0.24.0",
 ]
 dev = [
