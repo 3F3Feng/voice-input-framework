@@ -113,27 +113,29 @@ xpu = [
 # architecture(那时服务会退回 Qwen3.5-2B,它要 0.3.17 以上)。模板渲染用的 jinja2
 # 是 llama-cpp-python 自带的依赖。
 #
-# 能要 0.3.38 的地方要 0.3.38:它修了 Qwen3-ASR 的音频按整秒补零、多出 0–13 个假音频
-# token 的问题(llama.cpp #32689;1.0 秒的录音 0.3.36 / 0.3.37 送进去 26 个,应该是 13 个)。
-# 三种版本的下限不一样,因为 0.3.38 的预编译包不齐(2026-12-01 查的):
+# 上限 <0.3.38:0.3.38 修了 Qwen3-ASR 的音频按整秒补零、多出 0–13 个假音频 token 的问题
+# (llama.cpp #32689),但那个缺陷影响很小(80 句合成语音里只有 1 句的结果不同),而它的预编译包
+# 有三处问题(2026-12-01 查的):
 #   - CUDA:上游那次构建失败,哪个 CUDA 索引上都没有 0.3.38。写 >=0.3.38 的话 `uv lock`
-#     无解——锁文件是所有平台、所有 extra 一起解的,所以**每个人**的环境都建不起来,
-#     包括不用 CUDA 的。
-#   - Windows 的 CPU 版:有 0.3.38,但它是带 AVX-512 编的(那个包没关 GGML_NATIVE,编译机
-#     支持什么就带什么),没有 AVX-512 的 CPU 一调用就崩(0xC000001D)。0.3.36 没有这个问题。
-# 下一个版本出来,这两处都有能用的包了,再一起提上去。
+#     无解——锁文件是所有平台、所有 extra 一起解的,所以**每个人**的环境都建不起来;
+#   - Windows 的 CPU 版是带 AVX-512 编的(那个包没关 GGML_NATIVE,编译机支持什么就带什么),
+#     没有 AVX-512 的 CPU 一调用就崩(0xC000001D);
+#   - Vulkan 版在 CI 的软件渲染(llvmpipe)上识别出来是乱码。是它的问题还是 runner 上新 Mesa 的
+#     问题见 CHANGELOG-server.md 的 2.9.0。
+# 写 `<0.3.38` 而不是 `!=0.3.38`:更新的版本不会自己装上(0.3.39 的 Windows CPU 版可能还是带
+# AVX-512 编的)。要升,先在 Windows CPU、CUDA、Vulkan 上验过再改这里。没有这个上限时,没有锁
+# 文件的新装从 2026-11-23 起会装到 0.3.38。
 llm-cpp = [
-    "llama-cpp-python>=0.3.38; sys_platform != 'win32'",
-    "llama-cpp-python>=0.3.25,!=0.3.38; sys_platform == 'win32'",
+    "llama-cpp-python>=0.3.25,<0.3.38",
     "huggingface-hub>=0.24.0",
 ]
 # 显卡版只有 Windows / Linux 的包(macOS 上是 Metal,见下面 sources 的说明)。
 llm-cpp-vulkan = [
-    "llama-cpp-python>=0.3.38; sys_platform != 'darwin'",
+    "llama-cpp-python>=0.3.25,<0.3.38; sys_platform != 'darwin'",
     "huggingface-hub>=0.24.0",
 ]
 llm-cpp-cuda = [
-    "llama-cpp-python>=0.3.25; sys_platform != 'darwin'",
+    "llama-cpp-python>=0.3.25,<0.3.38; sys_platform != 'darwin'",
     "huggingface-hub>=0.24.0",
 ]
 dev = [
