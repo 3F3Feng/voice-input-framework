@@ -138,8 +138,8 @@ Gemma-4-E2B 的 QAT 版在 MLX 和 llama.cpp 上都只有 1 例不合格，延�
   `winget install --id Microsoft.VCRedist.2015+.x64 -e`。
 - **不装 0.3.38 及以后的版本**（2026-12-01）。0.3.38 修了 Qwen3-ASR 的音频按整秒补零、多出 0–13 个假音频
   token 的问题（影响很小：80 句合成语音里只有 1 句的识别结果不同），但它没有 CUDA 的包（上游那次构建失败），
-  Windows 的 CPU 版是带 AVX-512 编的（没有 AVX-512 的 CPU 一调用就崩），Vulkan 版在 CI 的软件渲染上识别出来是
-  乱码。更新的版本在三种后端上验过之后再放开 `pyproject.toml` 里的上限。
+  Windows 的 CPU 版是带 AVX-512 编的（没有 AVX-512 的 CPU 一调用就崩），Vulkan 版在真的 AMD / Intel
+  显卡上没有人量过。更新的版本在三种后端上验过之后再放开 `pyproject.toml` 里的上限。
 - `--no-llm`（PowerShell 是 `-NoLlm`）不装 llama.cpp，那样只剩 Whisper 系的识别模型，也没有后处理。
   更早建的环境里没有 llama.cpp 时，界面上的后处理开关会置灰，旁边有「安装 llama.cpp」。
 - 运行时如果模型在显卡上放不下（显存不够），服务会退回 CPU，并在「设置 → 服务」和 LLM 开关下面提示。

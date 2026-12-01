@@ -281,6 +281,11 @@ jobs:
         env:
           # Linux 上这一步跑在软件实现的 Vulkan 上(见上);Windows 的 runner 没有显卡,跑 CPU。
           GGML_VK_VISIBLE_DEVICES: "0"
+          # runner 上的软件显卡驱动(llvmpipe)换成 LLVM 21.1.8 之后开始报 KHR_coopmat,用上它
+          # Qwen3-ASR 就输出乱码:llama-cpp-python 0.3.37 和 0.3.38 都是(2026-12-01,PR #48);
+          # 2026-10-13 通过的那次是 LLVM 20.1.2,没有这个扩展。所以这一步不用它。真显卡的
+          # 驱动自己报的 coopmat 不在这里测。
+          GGML_VK_DISABLE_COOPMAT: "1"
           # 档位的说明是中文的;Windows 的控制台默认代码页打不出来。
           PYTHONUTF8: "1"
         run: |
