@@ -213,7 +213,7 @@ class TestLlamaCppAccelerator:
         opened: list[int] = []
 
         class Llama:
-            def __init__(self, model_path, n_ctx, n_gpu_layers, verbose):
+            def __init__(self, model_path, n_ctx, n_gpu_layers, verbose, flash_attn):
                 opened.append(n_gpu_layers)
                 if gpu_fails and n_gpu_layers != 0:
                     raise RuntimeError("failed to allocate 3400 MiB")
