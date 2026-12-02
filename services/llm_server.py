@@ -29,7 +29,7 @@ project_dir = Path(__file__).parent.parent
 if str(project_dir) not in sys.path:
     sys.path.insert(0, str(project_dir))
 
-from services import model_catalog  # noqa: E402
+from services import model_catalog, prompt_lookup  # noqa: E402
 from shared import auth, i18n, llama_runtime, llm_backend, quiet_logs  # noqa: E402
 from shared.app_version import SERVER_VERSION  # noqa: E402
 from shared.i18n import bi, en_of  # noqa: E402
@@ -933,6 +933,11 @@ class LlamaCppBackend:
     N_CTX = int(os.getenv("VIF_LLM_CTX", "8192"))
     #: 放到 GPU 上的层数,-1 = 全部。CPU 版的 llama.cpp 会忽略它,所以默认全放。
     N_GPU_LAYERS = int(os.getenv("VIF_LLM_GPU_LAYERS", "-1"))
+    #: prompt lookup 的草稿长度(见 services/prompt_lookup.py),0 = 不用。
+    #: None = 没设,按模型跑在哪定(见 `draft_tokens`)。
+    DRAFT_TOKENS: int | None = prompt_lookup.parse_setting(os.getenv("VIF_LLM_PROMPT_LOOKUP"))
+    #: 以文字形式出现时也要停下来的标记(模型自己的结束符另外认)。
+    STOPS = ["<|im_end|>", "<|endoftext|>"]
 
     def __init__(self, unavailable: str | None = None):
         self.unavailable = unavailable
@@ -941,6 +946,8 @@ class LlamaCppBackend:
         self.accelerator_note: str | None = None
         #: 上一次请求用的系统提示;换了就清掉 llama.cpp 的上下文(见 `generate`)。
         self._last_system: str | None = None
+        #: prompt lookup 在当前这个模型上为什么不用了;None = 在用。换模型时重新试。
+        self._lookup_error: str | None = None
 
     def default_model(self, ram_gb: float | None = None) -> str:
         """按这台机器的那一套配置来(shared/hardware_plan.py):显存放得下两个大模型时用
@@ -976,6 +983,18 @@ class LlamaCppBackend:
                 logger.debug(f"hardware plan unavailable: {e}")
         return self.N_GPU_LAYERS, None
 
+    def draft_tokens(self) -> int:
+        """prompt lookup 的草稿长度,0 = 不用。`VIF_LLM_PROMPT_LOOKUP` 设了就听它的。
+
+        没设时只在 CPU 上开(显存不够退回 CPU 的也算)。一次算一批和一次算一个的结果
+        有细微出入,而 GPU 上两条路的出入明显比 CPU 上大:量出来的几句边缘句子里,
+        E4B 会把「原因」换成「理由」,E2B 有一句把「500 元、周三」写成提示词示例里的
+        「800 元、周四」。GPU 上省的只是约 50 毫秒,值不回;CPU 上省零点几秒。
+        """
+        if self.DRAFT_TOKENS is not None:
+            return max(0, self.DRAFT_TOKENS)
+        return prompt_lookup.DRAFT_TOKENS if self.accelerator == "cpu" else 0
+
     @staticmethod
     def split_ref(model_id: str) -> tuple[str, str]:
         repo, _, filename = model_id.rpartition("/")
@@ -1002,6 +1021,8 @@ class LlamaCppBackend:
                 model_path=path,
                 n_ctx=self.N_CTX,
                 n_gpu_layers=gpu_layers,
+                # 不开 flash_attn(2026-12 量过,见 CHANGELOG-server.md 2.10.0):E4B 的分数没变、
+                # 快 5%–8%,E2B 的聊天预设退了 4 例;为它再按模型、按显卡分开不值得。
                 verbose=False,
             )
 
@@ -1046,6 +1067,9 @@ class LlamaCppBackend:
                     f"most likely not enough VRAM",
                 )
         logger.info(f"llama.cpp model on {self.accelerator.upper()}")
+        self._lookup_error = None
+        draft = self.draft_tokens()
+        logger.info(f"prompt lookup: {f'on, up to {draft} draft tokens' if draft else 'off'}")
         return llm, GGUFChatTemplate.from_llama(llm)
 
     def release(self) -> None:
@@ -1056,7 +1080,8 @@ class LlamaCppBackend:
 
     def generate(self, model, chat, messages: list[dict], text: str) -> tuple[str, bool]:
         prompt = chat.render(messages)
-        budget = output_token_budget(len(model.tokenize(text.encode("utf-8"), add_bos=False)))
+        source = model.tokenize(text.encode("utf-8"), add_bos=False)
+        budget = output_token_budget(len(source))
         # 提示词 + 输出不能超出上下文窗口,超了 llama.cpp 会直接报错。收紧之后
         # 真不够用,会以 finish_reason == "length" 结束,由 reject_reason 退回原文。
         tokens = model.tokenize(prompt.encode("utf-8"), add_bos=False, special=True)
@@ -1078,17 +1103,31 @@ class LlamaCppBackend:
             # 评测工具正是一份份换着提示词跑的,不清的话量到的不是用户平时用的那个状态。
             model.reset()
             self._last_system = system
+        # 模板自己渲染了 BOS(Gemma)时交 token 而不是字符串:交字符串 llama.cpp 会再加
+        # 一个,开头两个 BOS —— 它自己都警告「会降低回答质量」。交 token 就原样用。
+        has_bos = tokens[:1] == [model.token_bos()]
+        draft = self.draft_tokens()
+        if draft > 0 and self._lookup_error is None:
+            # 加不加 BOS 由模型的设置定的那些(add_bos=True 就是「按设置来」)
+            full = tokens if has_bos else model.tokenize(prompt.encode("utf-8"), special=True)
+            try:
+                return prompt_lookup.complete(model, full, source, max_tokens, self.STOPS, draft)
+            except prompt_lookup.LookupUnavailable as e:
+                self._lookup_error = str(e)
+                logger.info(f"prompt lookup is not available, decoding token by token: {e}")
+            except Exception as e:  # noqa: BLE001 - 底层接口出错:退回原来那条路
+                self._lookup_error = f"{type(e).__name__}: {e}"
+                logger.warning(f"prompt lookup failed, decoding token by token from now on: {e}")
+                model.reset()  # 缓存里是什么说不准了,从头算
         out = model.create_completion(
-            # 模板自己渲染了 BOS(Gemma)时交 token 而不是字符串:交字符串 llama.cpp 会再加
-            # 一个,开头两个 BOS —— 它自己都警告「会降低回答质量」。交 token 就原样用。
-            prompt=tokens if tokens[:1] == [model.token_bos()] else prompt,
+            prompt=tokens if has_bos else prompt,
             max_tokens=max_tokens,
             # 和 mlx_lm.generate 的默认一致:贪心解码,不加重复惩罚。
             # 整理文字要的是确定、忠实;llama.cpp 默认的 1.1 重复惩罚会逼模型
             # 避开原文里本来就重复的字词。
             temperature=0.0,
             repeat_penalty=1.0,
-            stop=["<|im_end|>", "<|endoftext|>"],
+            stop=self.STOPS,
         )
         choice = out["choices"][0]
         return choice["text"], choice.get("finish_reason") == "length"
