@@ -1,0 +1,536 @@
+## 挑刺的句子,tools/spoken_number_eval.py 用。# 是类别,## 是说明。
+## {念法|写法|写法…}:该转的,写成哪个都算对,留着念法算「没转」;{?念法|写法}:转不转都行;
+## 花括号以外一个字都不能动。
+## ── 第一批:预期写在规则之前(2026-12-01) ──
+# 约数
+大概三五个人就够了，不用叫太多。
+来了十来个客户，聊了两三天。
+他二十五六岁的样子，看着挺精神。
+这条路也就百八十米，走过去就行。
+我们攒了七八百块，还差一两百。
+会场能坐三四十个人，再多就挤了。
+涨了百分之二三十吧，具体的我忘了。
+几百号人堵在门口，上千块的票都卖光了。
+我住了十几天，花了好几千。
+那边零下二三十度，多穿点。
+一百二三十斤的样子。
+两万三四就能拿下。
+用了二十多分钟，还剩三十来页没看。
+# 成语、固定说法
+他这个人十分靠谱，十全十美谈不上，十有八九能办成。
+心里七上八下的，三番五次来问。
+不管三七二十一，先干了再说。
+这事七七八八差不多了。
+一五一十都告诉他了，九九归一嘛。
+五十步笑百步，谁也别说谁。
+你千万别忘了，万一他来了呢。
+三十而立，四十不惑，五十知天命。
+三十年河东，三十年河西。
+那个二百五又来了。
+一百个放心，我盯着呢。
+说一千道一万，还是得靠自己。
+十万八千里都跑了，不差这一步。
+百分百没问题，万万没想到吧。
+一来二去就熟了，三下五除二搞定。
+三心二意的，一问三不知。
+双十一那天下的单，十一放假再收。
+十字路口左转，走到十里河再问。
+八九不离十，我看差不多。
+# 列举、步骤
+我说三点，一是成本，二是时间，三是人手。
+以下三点一定要注意。
+第一，先备份。第二，再升级。第三，重启。
+我有两点建议，三点疑问。
+分三步走，一二三，开始。
+第二十三章还没写，第一百零一条要改。
+一共五件事，三件已经做完了。
+一会儿一起去，一下子就到，一点都不远。
+# 人名地名
+张三和李四在三里屯等你，王五去五道口了。
+他住在六里桥，上班在八里庄，周末去九棵树。
+两点三里屯见。
+我们约在五点五道口地铁站。
+赵六去了四川，从三亚飞九江。
+八百伴那边有个商场。
+十三陵和八达岭都去过了，二七广场没去。
+三元桥堵死了，三元里也走不动。
+# 歌名书名
+他唱了一首十年，又唱了五月天的歌。
+孩子在看十万个为什么和一千零一夜。
+《一百零一次求婚》和《二十四小时》都看过。
+七十二家房客挺好看的，五十度灰就算了。
+唐诗三百首背了一半。
+# 型号
+这台机器是{RTX四零九零|RTX4090}，那台是{五零九零|5090}。
+{GPT五点五|GPT5.5}出来了，{?Claude四点五|Claude4.5}也不错。
+接口延迟{P九九|P99}是{八百毫秒|800毫秒}。
+视频是{H二六五|H265}的，{四K|4K}分辨率。
+手机是{?iPhone十五|iPhone15}，系统是{?Windows十一|Windows11}。
+服务器是{三十二核|32核}{六十四G|64G}的。
+# 钟点
+{?下午三点|下午3点}半开会，{?三点四十|3点40}结束。
+{?上午十点四十五分|上午10点45分}的飞机，{?九点|9点}到机场。
+{?八点|8点}起床，三点一起走。
+我们{?三点|3点}二楼见。
+早点睡，快一点三个人等你呢。
+他早一点二十分钟前就走了。
+一点一点来，别着急。
+{?两点三点|2点3点}都行，你定。
+星期二十点开会，下周三十点复盘。
+今天{?十二点|12点}之前交，{?十点|10点}到十一点我不在。
+# 日期
+{二零二六年|2026年}{十二月一号|12月1号}上线，{一九九八年|1998年}成立的。
+{十月一号到七号|10月1号到7号}放假。
+{五月三号到五月十二号|5月3号到5月12号}我休假。
+八月十五中秋节，正月十五闹元宵。
+{十二月份|12月份}能出来，{?三月|3月}再说。
+零八年的奥运会，九零后都记得，八零九零后的回忆。
+{二十三号|23号}下午有空，三号会议室。
+初三回门，大年三十守岁。
+# 省略单位
+这件衣服{一百二|120}，那件{三千五|3500}。
+房租{两千八|2800}一个月，押金{?五千|5000}。
+对方开价{一万二|12000}，我还到{九千五|9500}。
+{二十三万五|235000|23.5万}落地，首付{十一万|110000|11万}。
+一共{三百六|360}，AA的话每人{九十块|90块}。
+# 大数、中间带零
+合同额是{一千零二十万零三百块|10200300块}。
+仓库还有{三万零八十箱|30080箱}，{十万零五百件|100500件}在路上。
+总共{一百零五万|1050000|105万}，分{?十二个月|12个月}付。
+营收{三亿两千万|3.2亿|320000000}，利润{四千零五十万|4050万|40500000}。
+{两万零八块|20008块}，{一千零一十块|1010块}，{九千零九块|9009块}。
+# 负数、分数、比分
+今天零下{?十五度|15度}，山上负{?二十度|20度}。
+三分之二的人同意，五分之一弃权。
+合格率不到千分之三，二十三分之一的概率。
+上半场{?三十比二十八|30比28}，最后{一百零五比九十八|105比98}。
+三比二赢了，二比零也行。
+# 门牌、逐位
+我在{一百二十号|120号}{五零三|503}，按门铃就行。
+{幺三八零零一三八零零零|13800138000}，找王经理。
+座机是{零幺零六二七七幺二三四|01062771234}，分机{八零二|802}。
+验证码{四四七二零九|447209}，别告诉别人。
+密码是{一二三四五六|123456}，赶紧改。
+喂喂，一二三四五，听得到吗？
+车牌尾号{三八五六|3856}，停在{B二|B2|B二}。
+IP是{一九二点一六八点一点一零零|192.168.1.100}。
+一三五限行，二四六不限。
+打{幺幺零|110}还是{幺二零|120}？
+# 百分比、小数
+{百分之三点七五|3.75%}的利率，{百分之一百|100%}还清。
+身高一米八，体重{七十二点五公斤|72.5公斤}。
+涨了{一点五倍|1.5倍}，差一点五倍都没到。
+{百分之九十九点九九|99.99%}的可用性。
+把阈值调到{零点零五|0.05}，步长{一点二|1.2}。
+{百分之五|5%}的人百分之百支持。
+# 量词、单位
+来了{两百五十六个|256个}人，坐了{十七桌|17桌}。
+跑了{四十二公里|42公里}，用了三个半小时。
+{八十五分|85分}及格，他考了{九十七点五分|97.5分}。
+五十两银子，半斤八两。
+我花了{二十五块八|25块8|25.8块}买的。
+发烧{三十八度五|38度5|38.5度}。
+每周{?一百块|100块}零花钱。
+{两千米|2000米}跑{?十分钟|10分钟}，算不错了。
+三块地，两块田，一块儿去看。
+# 改口
+{三十秒|30秒}，算了，还是{六十秒|60秒}。
+{五百块|500块}，不对，{八百块|800块}。
+改成{二点七|2.7}，哦不，{二点八|2.8}。
+来了{三百人|300人}，不是，{两百八十人|280人}。
+# 中英混说
+这个cost大概是{twenty three thousand|23000} dollars，有点over budget。
+用了{三百个|300个}token，latency降到了{五十毫秒|50毫秒}。
+meeting改到{?三点半|3点半}，one on one就不开了。
+我们Q三的revenue是{一点五个亿|1.5个亿}，up {twenty five percent|25%|25 percent}。
+step one先clone，step two再build。
+这个bug一共出现了{一百二十三次|123次}，fix了{九十八个|98个}。
+# 英文金额、数量
+We raised {twenty three million|23 million|23000000} dollars last year.
+It was {one hundred and five|105} degrees, and the pool was {eighty two|82}.
+I paid {three thousand and twenty|3020} bucks for that.
+There are {two hundred and fifty six|256} rows and {sixteen|16|sixteen} columns.
+The rent is {fifteen hundred|1500} a month, plus {a hundred and fifty|150} for parking.
+Give me {?ten|10} minutes, or {?twenty|20} at most.
+{Forty two|42} people signed up, {?nineteen|19} showed up.
+That is {one point two billion|1.2 billion|1200000000} people.
+The file is {two point five|2.5} gigabytes.
+We need between two hundred and three hundred people.
+It's a {twenty-five|25}-minute walk.
+# 英文逐位、oh、double
+Call me at {five five five, zero one four seven|555-0147|5550147}.
+Room {four oh four|404} is down the hall.
+My extension is {double two seven one|2271}.
+Oh one more thing, please lock the door.
+The code is {nine eight oh double three|98033}.
+Dial {nine one one|911} if it gets worse.
+Testing, one two three, testing.
+The port is {eight zero eight zero|8080}.
+# 英文小数、百分比、版本
+Version {two point seven point two|2.7.2} is out.
+Growth slowed to {four point seven five percent|4.75%}.
+Set it to {zero point zero zero one|0.001}.
+Only {five percent|5%} of users noticed.
+At one point five people were in the room.
+Upgrade to Python {three point twelve|3.12} please.
+# 英文年份、时间、序数、固定说法
+It started in {nineteen ninety eight|1998} and ended in {twenty twenty six|2026}.
+Let's meet at two thirty, or maybe three fifteen.
+He came in twenty third, she was first.
+It's my one hundred twenty fifth try.
+We're open twenty four seven, nine to five on Sundays.
+It's a catch twenty two, fifty fifty at best.
+One of them said no one knows which one it is.
+Two thirds of them agreed, three quarters voted.
+I have a hundred things to do and a thousand reasons not to.
+One by one, they left, and I was {one hundred percent|100%} sure.
+Hundreds of people, thousands of dollars.
+He's {twenty one|21}, no wait, {twenty two|22}.
+Two and a half hours, twenty three and a half miles.
+My two cents: it's a one time thing.
+Chapter one, verse two, take five.
+## ── 第二批:看着规则的边界写的,预期先写、再跑 ──
+# 边界:前后粘连
+我们{三点十五|3点15}出发，{?三点|3点}十五个人一起走。
+三点五十个人都到了。
+这个五点九江那边见。
+八点一开门就排队，九点一过就没了。
+会议从两点一直开到五点半。
+{?下午一点|下午1点}整集合，下午一点都没歇。
+今天晚上一点也不冷。
+统一百分制，唯一一百分是他。
+每一千个里面有{三百五十个|350个}坏的。
+一天{三百六十五天|365天}都在忙，三天打鱼两天晒网。
+钱三百和孙百万都是外号。
+老五十岁了还单着，小三十七了。
+买了五十两白银，三两黄金。
+他排第二十，我排第三百五十名。
+{三千瓦|3000瓦}的电机，{五千克|5000克}的砝码，{一点五千克|1.5千克}的面粉。
+东四十条在哪儿下车？西二旗、西三环、北五环都堵。
+坐{十号线|10号线}还是{十四号线|14号线}？
+{十号线|10号线}转八通线，再转二号线。
+去三十里铺，过十八里店，到四十里堡。
+{三百五十|350}加{二十五|25}等于多少？
+两百多块，不到{三百|300}。
+{八百二十|820}左右，顶多{一千|1000}。
+万一百分之五十的人不来呢？
+差不多一百来块，顶天了{?两百|200}出头。
+# 边界:一到十
+给我五分钟，十分感谢。
+买两斤苹果，三瓶酱油，十个鸡蛋。
+三个人一组，分成五组，每组十个。
+这个功能做了三年，十年磨一剑。
+七天无理由，八小时工作制，{?十小时|10小时}睡眠。
+走了{?五公里|5公里}，最后一公里最难。
+{两百一十八|218}块一斤，三块五一个。
+就差{?一块钱|1块钱}，他给了我{五块钱|5块钱}。
+四块地，五块蛋糕，六块腹肌。
+买单{?五块|5块}，找{?三块|3块}。
+第一次、第十次、第一百次都一样。
+一是贵，二是慢，三是丑，十有八九不行。
+# 边界:逐位念
+九九六的工作，{?零零七|007}的命。
+房间号{三零二|302}，不是{三零五|305}。
+我住三二一室，他住五六七号。
+九五后和零零后，八五后的老板。
+三七开还是五五开，二八定律。
+六六大顺，三六九等，四六不懂。
+我的生日是{一九九零年|1990年}{五月二十号|5月20号}。
+九一八、七七事变、一二九运动。
+身份证尾号{零零二三|0023}，手机尾号{四五六七|4567}。
+喊一二三，一二三四五六七八，再来一次。
+航班{CA一二三四|CA1234}，座位{?二十A|20A}。
+{一零零八六|10086}和{一零零零零|10000}都打不通。
+数到{一百|100}，一二三，三二一，木头人。
+电话{一三八零零零零一二三四|13800001234}，{零二一，六五四三二一九八|021-65432198}也行。
+# 边界:小数、版本
+温度{三十六点五度|36.5度}，血氧{九十八|98}。
+{三点二十五分|3点25分}和三点二五不一样。
+从{二点五|2.5}升到{三点零|3.0}。
+早点一点点来，慢一点两点都行。
+这两点三个人都同意，那三点五个人反对。
+利率{三点八五|3.85}，比{四点一|4.1}低。
+Python{三点十二|3.12}，Node{二十点一|20.1}。
+版本{一点零|1.0}，{一点零点零|1.0.0}，{十二点零点三|12.0.3}。
+评分{四点八|4.8}，{八点五分|8.5分}以上才看。
+他跑了{九秒五八|9秒58|9.58秒}。
+# 边界:金额、大数
+{三万六千五百|36500}。
+一千八十块，一万五十块。
+{三万六千五百|36500}，{三万零六百|30600}，{三万零六|30006}。
+{一百万零一百|1000100}，{一百万零一百块|1000100块}。
+{两亿三千万|2.3亿}，{一亿零五百万|1.05亿|105000000}。
+{九百六十万|960万}平方公里，{十四亿|14亿}人口。
+三到五百块，五到十万，两三千。
+{三百到五百块|300到500块}，{三千到五千|3000到5000}，{十到十五天|10到15天}。
+{五百二|520}，{一千三|1300}，{一万八|18000}，两万二十。
+{一百二十三万四千五百六十七块|1234567块}。
+{?三十、五十、一百|30、50、100}都行。
+涨了{三十个点|30个点}，{百分之十二到百分之十五|12%到15%}。
+百分之十到十五，百分之十几，百分之五六。
+打{八五折|85折|八五折}，{九折|9折|九折}，七五折。
+# 边界:日期钟点
+{十一月十一号|11月11号}，十一黄金周，双十二。
+{二零二四年三月|2024年3月}到{二零二五年十月|2025年10月}。
+{三月五号六号|3月5号6号}都行，{三月五号到六号|3月5号到6号}也行。
+周三十一点开会，周五十五号不上班。
+{?晚上八点|晚上8点}到{?十点|10点}，{?早上六点|早上6点}半。
+{?上午十点|上午10点}，哦不，{?十一点|11点}。
+明天三点，后天十点，大后天十二点。
+五月天的歌，六月飞雪，七月流火，八月十五。
+一九年、二零年、零五年，{二零零五年|2005年}。
+{?二十世纪|20世纪}{?八十年代|80年代}，{?二十一世纪|21世纪}。
+三十晚上吃饺子，初十上班，正月十五。
+这事三年五载也办不完，一年半载的。
+# 边界:中英混说、型号
+用{三十二|32}GB的，{?三|3}K的屏，五A景区。
+A四纸，B五，P零，Q三，V八。
+{?iPhone十五Pro|iPhone15Pro}和{Mate六零|Mate60}。
+top{?十|10}，top五，Plan B，三D，二B。
+跑了{一百|100}epoch，lr是{零点零零一|0.001}，batch {?六十四|64}。
+one on one约在{?三点半|3点半}，{all in一百|all in 100|all in100}。
+这个feature要三到五个人，两三个sprint。
+我有{twenty five|25}个ticket要close，其中{?ten|10}个是bug。
+他说twenty多个，我看thirty几个。
+{三|三}V三，五打五。
+# 英文边界
+I have {two hundred|200} and you have {three hundred|300}.
+Twenty or thirty people came, maybe forty.
+He's in his twenties, born in the nineties.
+I've said it a million times, and a hundred people heard me.
+About half a million, or a quarter million.
+It's two to three hundred dollars.
+From {two hundred|200} to {three hundred|300} dollars.
+The score was {twenty one to nineteen|21 to 19}.
+We have five or six options and one or two risks.
+Twenty one pilots and Maroon five and Blink one eighty two.
+{?Nineteen eighty four|1984} is a book.
+Seven eleven is open, so is Seven Up.
+Forty second street and fifth avenue.
+One hundred years of solitude, one thousand and one nights.
+It was the year {two thousand and eight|2008}.
+He scored a perfect ten out of ten.
+It's a ten minute walk, or {twenty five|25} minutes by bus.
+At the end of the day, it's fifty fifty, ninety ten.
+{Three hundred sixty|360} degree view.
+The flight is UA one two three.
+I owe you one, two at most.
+Page {one hundred and twelve|112}, line {thirty four|34}.
+{Sixty five point three percent|65.3%|65.3 percent} of them said no.
+Zero tolerance, one point for you, two points for me.
+{Two point oh|2.0} is better than {one point oh|1.0}.
+Call {one eight hundred|1 800|one eight hundred}, {five five five, one two one two|555-1212}.
+My zip code is {nine four one oh three|94103}.
+The year is twenty twenty four point five.
+One two, one two, mic check.
+Four score and seven years ago.
+Between fifty and sixty, around {seventy five|75}.
+A dozen eggs, two dozen roses, three and a half stars.
+There are {twelve thousand three hundred and forty five|12345} files.
+I'd give it {nine point five|9.5} out of ten.
+Take one, two, or three pills.
+{Two thousand twenty five|2025} was good, twenty twenty wasn't.
+Route {sixty six|66}, Boeing seven forty seven.
+Eight o'clock, half past nine, quarter to ten.
+{Thirty-two|32}-bit and {sixty-four|64}-bit builds.
+It costs {nineteen|19} dollars and {ninety nine|99} cents.
+# 边界:点和十分
+这三点十分重要，以下五点十分关键。
+{上午十点十分|上午10点10分}到，上午十点十分重要的会。
+这两点三十个人都同意。
+以下三点一四五都要改。
+晚上七八点，下午三四点，夜里十一二点。
+{今晚零点|今晚0点}上线。
+有{三十|30}，不对，{五十个|50个}人。
+百分之百、{百分之二百|200%}都不如百分百。
+# 边界:左边粘连、点数
+缩小{百分之三十|30%}，变小{二十倍|20倍}，每张{三十块|30块}，一张{五十块|50块}。
+大盘{三千点|3000点}，跌了{五十点|50点}。
+人数{三十个|30个}，总数{二十五个|25个}，数十个，初十。
+{上午十点到十一点|上午10点到11点}，下午两点意见一致。
+上午三点意见，下午五点建议。
+三到五月份，七八月份。
+v{二点七点二|2.7.2}，port{八零八零|8080| 8080}，report三五七。
+## ── 第三批:日常口述的样子,规则定稿之后写的,只跑一遍记原始成绩 ──
+# 日常:工作
+跟大家同步一下进度，这周一共关了{二十七个|27个}bug，还剩{十三个|13个}，其中两个是P零。
+昨天的DAU是{三万六千|36000}，环比涨了{百分之四点二|4.2%}，留存{?百分之二十八|28%}左右。
+压测下来QPS大概{一千五|1500}，{P九五|P95}在{一百二十毫秒|120毫秒}，内存占了{十二个G|12个G}。
+麻烦把这个报销一下，机票{一千八百六|1860}，酒店三晚一共{两千一百块|2100块}，打车{三百七十五块五|375块5}。
+合同总价{一百二十万|120万}，分三期付，首期{百分之三十|30%}，验收后付{百分之六十|60%}，质保金{百分之十|10%}。
+我们部门现在{四十六个人|46个人}，年底要扩到{六十个|60个}，缺口十几个。
+下周二上午{?十点|10点}评审，{十二月十五号|12月15号}封版，{十二月二十号|12月20号}上线。
+这个需求大概要五到八个人天，排期两到三周。
+接口超时设成{三千毫秒|3000毫秒}，重试三次，间隔{五百毫秒|500毫秒}。
+他的工号是{零零三七二一|003721}，分机{八零一六|8016}。
+# 日常:生活
+妈，我{?十二点半|12点半}到家，路上买了三斤排骨、两把青菜，一共花了{八十六块|86块}。
+孩子发烧{三十八度七|38度7}，吃了药退到{三十七度二|37度2}，医生说三天后复查。
+房子{八十九平|89平}，单价{两万六|26000}，总价{两百三十一万四|2314000|231.4万}，楼层{十七楼|17楼}，一共{三十三层|33层}。
+从家到公司{十八公里|18公里}，不堵车{三十五分钟|35分钟}，堵车得一个多小时。
+这锅汤炖{?四十五分钟|45分钟}，中火，水加到{一千五百毫升|1500毫升}，盐放三克。
+体检报告说血压{一百三十五|135}，{八十八|88}，有点高。
+我身高一米七六，体重{六十八公斤|68公斤}，鞋码{四十二|42}。
+电影{?晚上七点二十|晚上7点20}开场，票价{四十九块九|49块9}，三个人一共{一百四十九块七|149块7}。
+快递柜在三号楼，取件码{二七三八零六|273806}，记得{?晚上八点|晚上8点}之前拿。
+外婆今年{八十二岁|82岁}了，{?正月十六|正月16}过生日。
+# 日常:学习新闻
+这本书{三百二十页|320页}，我看到第一百零五页了，作者活了{九十三岁|93岁}。
+他{一九七八年|1978年}出生，{二零零一年|2001年}毕业，干了二十多年。
+地球到月球大概{三十八万公里|38万公里}，光速是每秒{三十万公里|30万公里}。
+圆周率约等于{三点一四一五九二六|3.1415926}，自然常数是{二点七一八|2.718}。
+全国人口{十四亿零五百万|14.05亿|1405000000}，GDP增速{百分之五|5%}。
+新疆面积{一百六十六万|166万}平方公里，占全国六分之一。
+水的沸点是{一百度|100度}，冰点是零度，绝对零度是零下{二百七十三点一五度|273.15度}。
+三分靠运气，七分靠打拼，九分耐心，十分努力。
+股票从{十八块五|18块5}跌到{十二块三|12块3}，亏了三成多。
+比赛最后{九十五比九十二|95比92}，他一个人拿了{三十八分|38分}、{十二个|12个}篮板。
+# 日常:说话的习惯
+我跟你说啊，一来呢没时间，二来呢没钱，三来呢也不想去。
+他俩一个三十来岁，一个四十出头，都是老油条了。
+你等我两分钟，我一会儿就下来，{?十分钟|10分钟}之内吧。
+这一两天就有结果，最多不超过一周。
+我就说一句，两点，第一别迟到，第二带身份证。
+我有一百个理由拒绝你，但一个都不想说。
+五六个人挤在一间十来平的屋子里，三四十度的天。
+七八点钟的太阳，十五的月亮。
+说了八百遍了，你就是不听。
+一不做二不休，三下两下就搞定了。
+有一说一，他这个方案确实高了一个档次。
+八字还没一撇呢，你急什么。
+# 日常:技术口述
+把max tokens改成{四千零九十六|4096}，{temperature零点三|temperature 0.3|temperature0.3}，top k{五十|50|五十}。
+端口{六五四四|6544}和{六五四五|6545}都别动，用{七六四五|7645}。
+升到Python{三点一一点九|3.11.9}，torch用{二点五点一|2.5.1}，CUDA{十二点四|12.4}。
+分辨率{一九二零乘一零八零|1920乘1080}，刷新率{一百四十四赫兹|144赫兹}。
+显存{二十四G|24G}，跑{七B|7B|七B}的模型够了，{三十二B|32B|三十二B}的不行。
+错误码{四零一|401}是没登录，{五零二|502}是网关挂了。
+提交哈希前七位发我，第{三十二|32|三十二}行那个变量改一下。
+批大小从{三十二|32}加到{六十四|64}，学习率降到{零点零零零一|0.0001}。
+数组下标从零开始，长度{一百二十八|128}，最后一个是{一百二十七|127}。
+日志保留{三十天|30天}，单个文件{一百兆|100兆}，超过{二十个|20个}就删。
+# 英文:日常
+Um, we're at about {forty five thousand|45000} users now, up {twelve point five percent|12.5%} from last month.
+The invoice is for {two thousand three hundred and fifty|2350} dollars, due January fifteenth.
+Let's push the meeting to three thirty, I need fifteen more minutes.
+There were like ten or fifteen people, and only two of them had questions.
+Our p {ninety nine|99} is {two hundred and twenty|220} milliseconds, which is way over one fifty.
+My flight lands at six forty five, gate {thirty two|32}.
+He's {thirty four|34}, she's in her late twenties, and they have two kids.
+I ran {ten kilometers|10 kilometers} in {fifty two|52} minutes, not my best.
+The budget is {one point two million|1.2 million|1200000} and we've spent {eight hundred thousand|800000} so far.
+Set the retry limit to five and the timeout to {sixty seconds|60 seconds}.
+We shipped version {three point oh|3.0}, then {three point one|3.1}, and two point something is still supported.
+First of all, one thing I noticed is that nobody reads the second page.
+Can you send me the last four digits, I think it's {eight oh two one|8021}.
+It's a fifty fifty chance, maybe sixty forty.
+The house was built in {nineteen twenty four|1924} and it's about {eighteen hundred|1800} square feet.
+Sales dropped from {nine hundred and eighty|980} to {seven hundred and fifteen|715}, that's nearly {thirty percent|30%}.
+I've told you a hundred times, one more and I'm done.
+She bought two dozen eggs, a half gallon of milk, and three pounds of beef.
+Chapter eleven, page {one hundred and one|101}, second paragraph.
+We need {a hundred and twenty|120} chairs and {twenty five|25} tables by Friday.
+# 边界:英文 point、年份
+It went up point five percent.
+At this point twenty five people are waiting, on that point two people disagreed.
+She handed me nineteen twenty dollar bills.
+I have {twenty five|25} or so left, and {?a hundred and one|101} things to do.
+## ── 第四批:另一个会话写的 95 句,写的时候没看规则(2026-12-01)。第一次跑:转了 31 句,值错 1 句
+## (「It costs nineteen ninety nine.」被写成 1999,已改成不转);预期是对着规则的输出逐句核对后标的 ──
+# 第四批:中文
+他一五一十地都说了。
+这件事十有八九成不了。
+我百分之百同意。
+千分之三的误差可以接受。
+万分之一的概率。
+今天零下五度。
+温度降到负三度。
+三分之一的人没来。
+比分是三比二。
+等我一点儿。
+他是九零后，我是八零后。
+那是{八十|80}年代的事。
+一八年我去过一次。
+双十一买的。
+十一假期去哪？
+五一劳动节放五天。
+有事打{一一零|110}。
+房间号是{幺幺零三|1103}。
+九块九包邮。
+一块五一斤。
+买了{两百五十|250}克茶叶。
+跑了{三|3}公里半。
+再等一刻钟。
+开了三个半小时的会。
+敌人在五点钟方向。
+坐一号线到西单。
+地址是二号楼三单元{四零二|402}。
+车牌是京A一二三四五。
+解一元二次方程。
+这是个三维模型。
+扫一下二维码。
+一次性的杯子。
+十全十美。
+走了{一万|10000}步。
+花了万把块钱。
+有几十万人。
+上百个人在排队。
+成千上万的人。
+《一千零一夜》很好看。
+世界{五百|500}强企业。
+圆周率是{三点一四一五九|3.14159}。
+一比一还原。
+二选一。
+三缺一，快来。
+用{一点五|1.5}倍速看。
+他上一年级了。
+我在三年二班。
+奶奶今年{八十|80}岁。
+他才二十出头。
+这是第二十届大会。
+请翻到第三十五页。
+第一千零一次尝试。
+两个人一起去。
+借我{一百|100}块，下个月还你{两百|200}。
+四个九的可用性。
+这个月工资{一万二|12000}。
+房价每平{十二万八|128000}。
+订单号是{一二三四五六七八九零|1234567890}。
+误差在正负{零点零五|0.05}之内。
+一百多块钱。
+五六十个人。
+二十来岁。
+一两个月。
+早上{七|7}点半出门，晚上{十|10}点到家。
+会议定在下午{三|3}点一刻。
+它重一点二公斤。
+这个包{一千二百九十九|1299}。
+版本是{三点十二点零|3.12.0}。
+# 第四批:英文
+{二十一|21}世纪是生物的世纪。
+{二零二六年十二月一|2026年12月1}号上线。
+{五|5}G信号不好。
+{七乘二十四|7乘24}小时客服。
+{零点五|0.5}倍速播放。
+{三十五|35}岁以上不招。
+{十二|12}点整吃饭。
+Covid nineteen was bad.
+I upgraded to Windows eleven.
+I bought an iPhone fifteen pro.
+It's a catch twenty two.
+We got a {four oh four|404} error.
+They work nine to five.
+We had a one on one.
+I have two kids.
+Split it fifty fifty.
+It costs nineteen ninety nine.
+Call me at {five five five one two three four|5551234}.
+The meeting is at three thirty.
+Version {two point zero point one|2.0.1} is out.
+About a hundred people came.
+It grew by twelve and a half percent.
+I ran a five K this morning.
+That was in the nineties.
+He scored a perfect ten.
+Seven eleven is open.
+The temperature is minus five degrees.

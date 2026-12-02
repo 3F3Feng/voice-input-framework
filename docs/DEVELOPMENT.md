@@ -115,6 +115,9 @@ uvx black --check services shared tests && uvx ruff check services shared tests 
   （「两万三千件」被照着示例写成过 23500 件）：要换示例数字，先在第一个工具的 n 组里加上和新数字开头相同的
   例子再跑；规则里的金额示例必须是整数，`tests/test_llm_dictation_eval.py` 拦着。某个模型需要不一样的写法时，不要去改通用的
   那份迁就它，在 `services/llm_server.py` 的 `MODEL_PROMPTS` 里给它单独加一份（规矩写在那张表上面）。
+- 改了口述数字的规则（`services/spoken_numbers.py`）：先跑 `python tools/spoken_number_eval.py`（不用模型），
+  再用 `--port` 对着测试用的 LLM 服务跑一遍、和设了 `VIF_SPOKEN_NUMBERS=0` 的比，见
+  [spoken-numbers.md](spoken-numbers.md)。
 - `scripts/pre-commit.sh` 是提交钩子（rustfmt + clippy），装到 `.git/hooks/pre-commit` 用。
 
 手动验证的清单：桌面客户端见 [rust-client-verification.md](rust-client-verification.md)，
