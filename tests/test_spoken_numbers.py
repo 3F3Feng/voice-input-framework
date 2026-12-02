@@ -223,7 +223,7 @@ CONVERTED = [
     ("My number is five five five, zero one four seven.", "My number is 555-0147."),
     ("Room four oh four", "Room 404"),
     ("extension double two seven one", "extension 2271"),
-    ("in nineteen ninety eight and twenty twenty six", "in 1998 and 2026"),
+    ("in nineteen ninety eight, born in twenty twenty six", "in 1998, born in 2026"),
     ("a hundred and fifty people", "150 people"),
     ("fifteen to twenty percent", "15 to 20%"),
     ("fifty five and sixty two", "55 and 62"),
@@ -293,6 +293,8 @@ UNTOUCHED = [
     "one or two hundred, two to three hundred",
     "twenty three and a half miles, twenty something",
     "my two cents, take five, perfect ten",
+    # 说钱的时候是 19.99;没说是年份的也不转
+    "It costs nineteen ninety nine. It was nineteen ninety nine and twenty twenty.",
 ]
 
 

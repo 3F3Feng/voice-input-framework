@@ -828,8 +828,14 @@ _EN_CODE = re.compile(
     re.IGNORECASE,
 )
 _EN_YEAR_BEFORE = re.compile(
-    r"\b(?:in|since|by|of|until|till|from|before|after|year|during|late|early|mid|january|february|"
-    r"march|april|may|june|july|august|september|october|november|december)[ ,]*$",
+    r"\b(?:in|since|born|until|till|during|year|late|early|mid|january|february|march|april|may|"
+    r"june|july|august|september|october|november|december)[ ,]*$",
+    re.IGNORECASE,
+)
+#: 说钱的时候 nineteen ninety nine 是 19.99
+_EN_PRICE_BEFORE = re.compile(
+    r"\b(?:costs?|costing|price[ds]?|priced at|pay|paid|for|sells?|sold|only|just|charge[ds]?|"
+    r"worth|about|around|under|over)[ ]+$|\$\s*$",
     re.IGNORECASE,
 )
 
@@ -922,9 +928,9 @@ def _en_year(ws: list[str], pre: str, post: str) -> str | None:
         tail = _en_below_100(rest) or 0
         if tail < 10:
             return None
-    # nineteen ninety eight、twenty twenty six 没有别的读法;twenty twenty、twenty ten 要有 in / since
-    sure = (ws[0] == "nineteen" and rest[0] in EN_TENS) or (rest[0] == "twenty" and len(rest) == 2)
-    if not sure and not _EN_YEAR_BEFORE.search(pre):
+    # 两组两位数连着念:年份(in nineteen ninety eight)还是价钱(it costs nineteen ninety nine = 19.99)
+    # 只看前面的词。明说是年份的才转;说钱的、没有上下文的交给模型
+    if _EN_PRICE_BEFORE.search(pre) or not _EN_YEAR_BEFORE.search(pre):
         return None
     return f"{19 if ws[0] == 'nineteen' else 20}{tail:02d}"
 

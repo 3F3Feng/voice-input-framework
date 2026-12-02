@@ -53,9 +53,9 @@
 
 ## 改规则之前
 
-`python tools/spoken_number_eval.py` 只过规则、不用模型：140 句自动生成的带数字句子按值判，390 句挑刺的句子
+`python tools/spoken_number_eval.py` 只过规则、不用模型：140 句自动生成的带数字句子按值判，489 句挑刺的句子
 （`tools/spoken_number_challenge.txt`）逐句标了预期，两套都不允许有一句转错，`tests/test_spoken_numbers.py`
 拦着。发现转错的句子，先把它和该有的写法加进那个文件。再用 `--port` 对着一个测试用的 LLM 服务跑一遍，看
 改口、列举、口述的指令有没有变差（见 [DEVELOPMENT.md](DEVELOPMENT.md)）。
 
-规则和这些句子是同一个人写的，还没有在真实听写上统计过准确率。
+挑刺的句子里有 95 句是另一个人没看规则写的，其余和规则是同一个人写的；还没有在真实听写上统计过准确率。

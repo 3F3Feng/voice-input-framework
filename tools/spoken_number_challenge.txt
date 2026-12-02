@@ -435,3 +435,102 @@ It went up point five percent.
 At this point twenty five people are waiting, on that point two people disagreed.
 She handed me nineteen twenty dollar bills.
 I have {twenty five|25} or so left, and {?a hundred and one|101} things to do.
+## ── 第四批:另一个会话写的 95 句,写的时候没看规则(2026-12-01)。第一次跑:转了 31 句,值错 1 句
+## (「It costs nineteen ninety nine.」被写成 1999,已改成不转);预期是对着规则的输出逐句核对后标的 ──
+# 第四批:中文
+他一五一十地都说了。
+这件事十有八九成不了。
+我百分之百同意。
+千分之三的误差可以接受。
+万分之一的概率。
+今天零下五度。
+温度降到负三度。
+三分之一的人没来。
+比分是三比二。
+等我一点儿。
+他是九零后，我是八零后。
+那是{八十|80}年代的事。
+一八年我去过一次。
+双十一买的。
+十一假期去哪？
+五一劳动节放五天。
+有事打{一一零|110}。
+房间号是{幺幺零三|1103}。
+九块九包邮。
+一块五一斤。
+买了{两百五十|250}克茶叶。
+跑了{三|3}公里半。
+再等一刻钟。
+开了三个半小时的会。
+敌人在五点钟方向。
+坐一号线到西单。
+地址是二号楼三单元{四零二|402}。
+车牌是京A一二三四五。
+解一元二次方程。
+这是个三维模型。
+扫一下二维码。
+一次性的杯子。
+十全十美。
+走了{一万|10000}步。
+花了万把块钱。
+有几十万人。
+上百个人在排队。
+成千上万的人。
+《一千零一夜》很好看。
+世界{五百|500}强企业。
+圆周率是{三点一四一五九|3.14159}。
+一比一还原。
+二选一。
+三缺一，快来。
+用{一点五|1.5}倍速看。
+他上一年级了。
+我在三年二班。
+奶奶今年{八十|80}岁。
+他才二十出头。
+这是第二十届大会。
+请翻到第三十五页。
+第一千零一次尝试。
+两个人一起去。
+借我{一百|100}块，下个月还你{两百|200}。
+四个九的可用性。
+这个月工资{一万二|12000}。
+房价每平{十二万八|128000}。
+订单号是{一二三四五六七八九零|1234567890}。
+误差在正负{零点零五|0.05}之内。
+一百多块钱。
+五六十个人。
+二十来岁。
+一两个月。
+早上{七|7}点半出门，晚上{十|10}点到家。
+会议定在下午{三|3}点一刻。
+它重一点二公斤。
+这个包{一千二百九十九|1299}。
+版本是{三点十二点零|3.12.0}。
+# 第四批:英文
+{二十一|21}世纪是生物的世纪。
+{二零二六年十二月一|2026年12月1}号上线。
+{五|5}G信号不好。
+{七乘二十四|7乘24}小时客服。
+{零点五|0.5}倍速播放。
+{三十五|35}岁以上不招。
+{十二|12}点整吃饭。
+Covid nineteen was bad.
+I upgraded to Windows eleven.
+I bought an iPhone fifteen pro.
+It's a catch twenty two.
+We got a {four oh four|404} error.
+They work nine to five.
+We had a one on one.
+I have two kids.
+Split it fifty fifty.
+It costs nineteen ninety nine.
+Call me at {five five five one two three four|5551234}.
+The meeting is at three thirty.
+Version {two point zero point one|2.0.1} is out.
+About a hundred people came.
+It grew by twelve and a half percent.
+I ran a five K this morning.
+That was in the nineties.
+He scored a perfect ten.
+Seven eleven is open.
+The temperature is minus five degrees.
