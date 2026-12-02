@@ -511,7 +511,7 @@ class HealthStatus(BaseModel):
 
 #: 交给模型之前先把念出来的数字写成阿拉伯数字(services/spoken_numbers.py)。设成 0 关掉,
 #: 数字全靠模型转 —— 排查问题、评测时比较用。
-SPOKEN_NUMBERS = os.getenv("VIF_SPOKEN_NUMBERS", "1").strip().lower() not in ("0", "false", "off")
+SPOKEN_NUMBERS = spoken_numbers.enabled()
 
 
 def convert_numbers(text: str, keep_words: tuple[str, ...] = ()) -> str:
@@ -634,10 +634,81 @@ def translated(original: str, cleaned: str) -> bool:
     return (cjk_before >= 3 and cjk_after == 0) or (words_before >= 3 and words_after == 0)
 
 
-def reject_reason(original: str, cleaned: str, hit_token_limit: bool) -> str | None:
+#: 提示词里有这一条,就是要求「删完该删的,剩下的照原样」(默认提示词,聊天、技术两个预设)。
+#: 有它时输出里多出原文没有的汉字,就是模型自己补的;邮件预设本来就要改写,没有这一条,不查。
+KEEP_WORDING_RULES = ("剩下的字照原样留着", "keep every remaining word as it was said")
+#: 照原样整理也可能新写出来的汉字:「块」写成「元」,「35000」写成「3.5万」;为了通顺补的虚词
+#: (分段时的「另外」、「押金是 800 元」的「是」、「20% 到 30%」的「到」)。实测补了这些字的输出
+#: 都是对的;要拦的是补出来的实词和数字(「五号柜」「我这周要做三件事」)。
+NEW_HAN_OK = frozenset("元万亿" "另外是有到至和与及并且也都还就的了")
+#: 口述的指令里的动词。原文里口述了指令(`_INSTRUCTION`)、这些动词在输出里一个都不剩,
+#: 就是模型把指令删了(或者照着做了)。
+_INSTRUCTION_VERB = (
+    r"翻译|翻成|润色|改写|改成|改得|整理成|写成|总结|概括|缩写|扩写|精简|压缩"
+    r"|\b(?:translate|rewrite|summari[sz]e|polish|proofread|paraphrase|reword)\b"
+)
+_INSTRUCTION = re.compile(
+    rf"(?:把|将)(?:下面|以下|上面|前面|刚才|这)[^，。：:！？\n]{{0,12}}?(?:{_INSTRUCTION_VERB})"
+    r"|(?:帮我|请|麻烦)(?:翻译|润色|改写|总结|概括)"
+    r"|\b(?:translate|rewrite|summari[sz]e|polish|proofread|paraphrase|reword)\b",
+    re.IGNORECASE,
+)
+_INSTRUCTION_VERBS = re.compile(_INSTRUCTION_VERB, re.IGNORECASE)
+_HAN = re.compile(r"[一-鿿]")
+#: 三个字母以上的英文词:km、GB、PM 这类单位缩写换算出来是正常的
+_WORD = re.compile(r"[a-z]{3,}")
+
+
+def keeps_wording(prompt: str, model: str | None = None) -> bool:
+    """这份提示词是不是要求剩下的字照原样(见 `KEEP_WORDING_RULES`)。
+
+    E2B 的英文默认提示词特意去掉了那一条(见 MODEL_PROMPTS 上面的注释),它也算。
+    """
+    if any(rule in prompt for rule in KEEP_WORDING_RULES):
+        return True
+    return prompt.strip() in {default_prompt(lang, model).strip() for lang in (i18n.ZH, i18n.EN)}
+
+
+def unseen_words(original: str, cleaned: str, allowed: str = "") -> list[str]:
+    """输出里有、原文和 `allowed`(个人词库)里都没有的英文词。"""
+    known = set(_WORD.findall(f"{original} {allowed}".lower()))
+    return list(dict.fromkeys(w for w in _WORD.findall(cleaned.lower()) if w not in known))
+
+
+def unseen_han(original: str, cleaned: str, allowed: str = "") -> str:
+    """输出里有、原文和 `allowed`(个人词库)里都没有的汉字,按出现的先后。"""
+    known = set(_HAN.findall(original + allowed)) | NEW_HAN_OK
+    return "".join(dict.fromkeys(c for c in _HAN.findall(cleaned) if c not in known))
+
+
+def lost_instruction(original: str, cleaned: str) -> str | None:
+    """原文里口述了「把下面这段翻译 / 润色…」,输出里这些动词一个都不剩时,返回第一个。
+
+    一个都不剩才算:「把这段翻译,不对,润色一下」改口删掉「翻译」是对的。
+    """
+    if not _INSTRUCTION.search(original):
+        return None
+    verbs = [m.group() for m in _INSTRUCTION_VERBS.finditer(original)]
+    low = cleaned.lower()
+    if not any(v.lower() in low for v in verbs):
+        return verbs[0]
+    return None
+
+
+def reject_reason(
+    original: str,
+    cleaned: str,
+    hit_token_limit: bool,
+    keep_wording: bool = False,
+    allowed: str = "",
+) -> str | None:
     """模型的输出能不能直接用。不能用时返回原因,调用方退回原文。
 
     宁可退回没整理的原文,也不能把一段被截断的、或者答非所问的文字敲进用户的文档。
+
+    `keep_wording`:提示词要求剩下的字照原样(`keeps_wording`),这时也查多出来的汉字。
+    `allowed`:另外也算原文的文字(转数字之前的原文、个人词库里的词),输出里有它们的字和词
+    不算多出来的。
     """
     if hit_token_limit:
         return bi(
@@ -668,6 +739,36 @@ def reject_reason(original: str, cleaned: str, hit_token_limit: bool) -> str | N
         return bi(
             "LLM 输出比原文短太多,可能丢了内容",
             "LLM output is much shorter than the original; content may have been lost",
+        )
+    # 下面几条查的是「多出原文没有的东西」和「指令没了」,实测都是小模型(E2B)上会出、整体的
+    # 长短和语言又看不出来的错。都只是字符串比对,一句不到 0.1 毫秒。
+    #
+    # 半句被翻成英文:「…记得带电脑。」→「…remember to bring the computer.」
+    if len(words := unseen_words(original, cleaned, allowed)) >= 2:
+        shown = ", ".join(words[:4])
+        return bi(
+            f"LLM 的输出里有原文没有的英文词({shown}),像是把一部分翻译了",
+            f"LLM output has English words that are not in the original ({shown}); "
+            "part of it looks translated",
+        )
+    # 抄错规则已经写好的数:「40021块」→「4021 元」
+    if nums := spoken_numbers.unseen_numbers(original, cleaned):
+        shown = ", ".join(nums[:3])
+        return bi(
+            f"LLM 写出的数字原文里没有({shown}),可能抄错了",
+            f"LLM wrote a number that is not in the original ({shown}); it may be miscopied",
+        )
+    # 口述的指令被删:「请把以下内容润色一下:…」只剩冒号后面那半句
+    if verb := lost_instruction(original, cleaned):
+        return bi(
+            f"LLM 删掉了口述的指令(「{verb}」)",
+            f"LLM dropped the spoken instruction ('{verb}')",
+        )
+    # 照着提示词的示例补字、自己编:「三号柜」→「五号柜」,凭空多出「我这周要做三件事:」
+    if keep_wording and (han := unseen_han(original, cleaned, allowed)):
+        return bi(
+            f"LLM 的输出里有原文没有的字(「{han[:8]}」),像是自己补的",
+            f"LLM added characters that are not in the original ({han[:8]})",
         )
     return None
 
@@ -1358,9 +1459,11 @@ class LLMEngine:
                 success=False,
             )
 
+        source = text
         try:
             # 加载提示词
             system_prompt = load_prompt(lang, self.current_model_name)
+            keep_wording = keeps_wording(system_prompt, self.current_model_name)
             if vocabulary_hint:
                 # 个人词库(services/vocabulary.py):叫模型别把用户的专有名词「纠正」掉。
                 system_prompt = f"{system_prompt}\n\n{vocabulary_hint}"
@@ -1371,9 +1474,10 @@ class LLMEngine:
             # - 个人词库的替换规则(识别服务里)是按识别出来的写法配的,得先换完再转;
             #   词库里带数字的词(keep_words)转的时候避开;
             # - 边录边识别时各段已经接好了,不会把切在两段里的一个数各转一半;
-            # - 识别服务发给客户端的「原文」是识别的原样,LLM 关着时打出来的也是;
+            # - 识别服务发给客户端的「原文」(stt_result)是识别的原样;
             #   评测和直接调 /process 的也都经过这一步。
-            # 结果不能用时退回的是没转过的原文(`original_text` 也是),和以前一样。
+            # 结果不能用时退回的是转过数字的这一份(`original_text` 是没转过的):转数字只转有把握的,
+            # LLM 关着时识别服务打出来的也是转过的(services/stt_server.py 的 `unpolished_text`)。
             source = convert_numbers(text, keep_words)
 
             # 构建消息
@@ -1388,12 +1492,20 @@ class LLMEngine:
 
             latency = (time.time() - start_time) * 1000
 
-            # 和模型拿到的那份比:「百分之十五」→「15%」是规则转的,不是「换了一种语言」
-            reason = reject_reason(source, cleaned, hit_limit)
+            # 和模型拿到的那份比:「百分之十五」→「15%」是规则转的,不是「换了一种语言」。
+            # 不算多出来的:转数字之前的原文(模型把「2点半」写回「两点半」)、个人词库的写法
+            # (提示词最后那句的冒号后面,见 vocabulary.llm_hint)。
+            reason = reject_reason(
+                source,
+                cleaned,
+                hit_limit,
+                keep_wording=keep_wording,
+                allowed=f"{text}\n{(vocabulary_hint or '').rpartition(':')[2]}",
+            )
             if reason:
                 logger.warning(f"Discarding LLM output ({reason}): {cleaned[:200]!r}")
                 return ProcessResult(
-                    text=text,
+                    text=source,
                     original_text=text,
                     llm_latency_ms=latency,
                     model=self.current_model_name,
@@ -1412,7 +1524,7 @@ class LLMEngine:
         except Exception as e:
             logger.error(f"Process error: {e}")
             return ProcessResult(
-                text=text,
+                text=source,
                 original_text=text,
                 llm_latency_ms=-1,
                 model=self.current_model_name,

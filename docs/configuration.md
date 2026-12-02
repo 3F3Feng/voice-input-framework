@@ -16,7 +16,7 @@
 | `VIF_LLM_MODEL` | 按硬件 | 默认 LLM 模型；填了另一个后端的模型名时忽略 |
 | `VIF_LLM_BACKEND` | 自动 | LLM 推理后端：`mlx` 或 `llamacpp`。不设时 Apple 芯片用 MLX，其它平台用 llama.cpp |
 | `VIF_LLM_CTX` | 8192 | llama.cpp 后端的上下文窗口（token） |
-| `VIF_SPOKEN_NUMBERS` | 1 | 交给 LLM 之前先把念出来的数字写成阿拉伯数字（[spoken-numbers.md](spoken-numbers.md)），设成 0 关掉 |
+| `VIF_SPOKEN_NUMBERS` | 1 | 把念出来的数字写成阿拉伯数字（[spoken-numbers.md](spoken-numbers.md)）：LLM 服务在交给模型之前转，后处理关着或没做成时识别服务转；设成 0 关掉 |
 | `VIF_LLM_GPU_LAYERS` | 按硬件 | llama.cpp 后端放到显卡上的层数，-1 为全部，0 为只用 CPU。不设时全部放显卡，只有显存只够放识别模型的机器上是 0；装的是 CPU 版时没有作用 |
 | `VIF_LLM_PROMPT_LOOKUP` | CPU 上 10，显卡上 0 | llama.cpp 后端一次最多拿原文里的几个 token 当草稿、一批算完（见 `services/prompt_lookup.py`），0 为逐个生成。更快，但边缘的句子可能差一两个字；设了就两边都按它来 |
 | `VIF_DEVICE` / `VIF_DTYPE` | 自动 | PyTorch 引擎（Whisper 系）用的设备 `cpu\|cuda\|mps\|xpu` 和精度 `float16\|bfloat16\|float32`；一般不用设 |

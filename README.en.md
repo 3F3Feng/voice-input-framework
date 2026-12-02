@@ -79,8 +79,14 @@ Things to know:
   on what the service handled just before; [README.md](README.md) has a Chinese example where a correction
   is applied in some states and not in others. The result box in the main window can
   switch to "Original" to compare.
+- **When the damage is visible, you get the original.** If the cleaned-up text adds something you did not
+  say (English words, a number that is not in the transcript, characters made up by the model) or drops an
+  instruction you dictated ("translate this into French: …"), it is not used; you get the transcript, with
+  numbers still written as digits (server 2.12.0 and later). A cleanup that only deletes words cannot be
+  told apart from a correct one, so that kind of mistake still gets through.
 - **The smaller model does less.** Smaller machines default to Gemma-4-E2B (see the table below). On the
-  same sentences it turns "Sarah, sorry, I mean Sam" into "Sam, sorry, I mean Sam".
+  same sentences it turns "Sarah, sorry, I mean Sam" into "Sam, sorry, I mean Sam". It occasionally drops a
+  dictated instruction or translates half a sentence; the check above catches those.
 - **Numbers are converted by rules, not guessed by the model.** Before the model sees the transcript, the
   services write the numbers they are sure about as digits (amounts, percentages, phone numbers, versions,
   dates, "twenty three thousand", "ninety eight point five percent"); "one of them", "a hundred things",
