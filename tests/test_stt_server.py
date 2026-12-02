@@ -676,6 +676,7 @@ class TestSilenceAndHallucination:
             assert not is_hallucination(text), text
 
     @pytest.mark.asyncio
+    @pytest.mark.real_vad
     async def test_silent_audio_skips_the_model(self):
         from services.stt_server import STTEngine
 
