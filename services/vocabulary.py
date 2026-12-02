@@ -18,6 +18,8 @@ import re
 import unicodedata
 from dataclasses import dataclass, field
 
+from services import spoken_numbers
+
 #: 给识别模型的上下文不宜太长:它和音频共用上下文窗口,太长还会拖慢首字。
 MAX_CONTEXT_CHARS = 400
 #: 一次最多存多少条,防止误粘贴一大段文本进来。
@@ -126,6 +128,13 @@ def apply_rules(text: str, vocab: Vocabulary) -> str:
     for wrong, right in sorted(vocab.rules, key=lambda r: len(r[0]), reverse=True):
         text = text.replace(wrong, right)
     return text
+
+
+def number_words(vocab: Vocabulary) -> list[str]:
+    """写法里带着汉字 / 英文数词的词(「三六零」「五月天」「Seven Eleven」):用户就要这个写法,
+    LLM 服务把口述的数字转成阿拉伯数字时要避开它们。"""
+    words = [*vocab.hotwords, *(right for _, right in vocab.rules)]
+    return [w for w in dict.fromkeys(words) if spoken_numbers.has_number_word(w)]
 
 
 def llm_hint(vocab: Vocabulary) -> str | None:

@@ -76,21 +76,27 @@ Things to know:
   both working for Chinese speech. A filler is occasionally left in, and a correction can be applied only
   halfway: "Book a table for four, sorry, five people at seven thirty." came back as
   "Book a table for four, five people at 7:30." The same sentence can also come out differently depending
-  on what the service handled just before; [README.md](README.md) has a Chinese example where a number is
-  only half converted in the first sentence after the service starts. The result box in the main window can
+  on what the service handled just before; [README.md](README.md) has a Chinese example where a correction
+  is applied in some states and not in others. The result box in the main window can
   switch to "Original" to compare.
 - **The smaller model does less.** Smaller machines default to Gemma-4-E2B (see the table below). On the
-  same sentences it leaves numbers spelled out ("twenty three thousand units") and turns
-  "Sarah, sorry, I mean Sam" into "Sam, sorry, I mean Sam".
-- **What was measured.** On an automated check of 200 cases written like real recognition output
+  same sentences it turns "Sarah, sorry, I mean Sam" into "Sam, sorry, I mean Sam".
+- **Numbers are converted by rules, not guessed by the model.** Before the model sees the transcript, the
+  services write the numbers they are sure about as digits (amounts, percentages, phone numbers, versions,
+  dates, "twenty three thousand", "ninety eight point five percent"); "one of them", "a hundred things",
+  "twenty first" and the like are left alone. The full list is in
+  [docs/spoken-numbers.md](docs/spoken-numbers.md) (Chinese). The "Original" view still shows the
+  transcript as recognized.
+- **What was measured.** On an automated check of 201 cases written like real recognition output
   (`tools/llm_dictation_eval.py`; Chinese, English and mixed speech), the default prompt for the English /
-  Chinese interface passes 194 / 196 on E4B (173 / 174 before the retune) and 173 / 173 on E2B; the three
-  presets pass 185–196 on E4B. A further 33 cases check that numbers keep their value (两万三千件, 23,000
-  pieces, must not come out as "23500 件"); the default prompt and all three presets pass all 33 on E4B.
+  Chinese interface passes 197 / 197 on E4B and 177 / 178 on E2B; the three presets pass 185–197 on E4B.
+  A further 33 cases check that numbers keep their value (两万三千件, 23,000 pieces, must not come out as
+  "23500 件"); the default prompt and all three presets pass all 33 on E4B, and the default prompt passes
+  all 33 on E2B.
   All of this was measured with the llama.cpp builds on Windows; the MLX builds on Mac use the same prompts
   and have not been measured separately.
 - **Which version has it.** The default prompt lives in the services: one "Update services" gets you this
-  version (services 2.8.2 and later). The presets ship inside the client; the results above are from the
+  version (services 2.8.2 and later; numbers converted by rules since 2.11.0). The presets ship inside the client; the results above are from the
   presets in client 2.8.0 and later. What changed in each version is in
   [CHANGELOG-server.md](CHANGELOG-server.md) and [CHANGELOG.md](CHANGELOG.md) (both Chinese).
 
@@ -228,6 +234,7 @@ The detailed documents are currently in Chinese only.
 |---|---|
 | See every model and how the defaults were chosen | [docs/models.md](docs/models.md) |
 | Change ports, open the services to my network, see environment variables and the HTTP API | [docs/configuration.md](docs/configuration.md) |
+| See which spoken numbers are written as digits and which are not | [docs/spoken-numbers.md](docs/spoken-numbers.md) (Chinese) |
 | Use it on a phone | [mobile/README.md](mobile/README.md) |
 | Understand why and when macOS asks for its three permissions | [docs/macos-permissions.md](docs/macos-permissions.md) |
 | Help test (Windows / Android, running your own services) | [docs/testing.md](docs/testing.md) |

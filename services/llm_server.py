@@ -29,7 +29,7 @@ project_dir = Path(__file__).parent.parent
 if str(project_dir) not in sys.path:
     sys.path.insert(0, str(project_dir))
 
-from services import model_catalog, prompt_lookup  # noqa: E402
+from services import model_catalog, prompt_lookup, spoken_numbers  # noqa: E402
 from shared import auth, i18n, llama_runtime, llm_backend, quiet_logs  # noqa: E402
 from shared.app_version import SERVER_VERSION  # noqa: E402
 from shared.i18n import bi, en_of  # noqa: E402
@@ -505,6 +505,24 @@ class HealthStatus(BaseModel):
     server_version: str | None = None
     #: 同一个值的老名字:2.7.2 及更早的客户端只认它。
     app_version: str | None = None
+
+
+# ============== 口述的数字 ==============
+
+#: 交给模型之前先把念出来的数字写成阿拉伯数字(services/spoken_numbers.py)。设成 0 关掉,
+#: 数字全靠模型转 —— 排查问题、评测时比较用。
+SPOKEN_NUMBERS = os.getenv("VIF_SPOKEN_NUMBERS", "1").strip().lower() not in ("0", "false", "off")
+
+
+def convert_numbers(text: str, keep_words: tuple[str, ...] = ()) -> str:
+    """交给模型的文字:念出来的数字已经写成阿拉伯数字。出了错就用原文,不能因为它丢了一句话。"""
+    if not SPOKEN_NUMBERS:
+        return text
+    try:
+        return spoken_numbers.convert(text, keep_words)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Converting spoken numbers failed, using the text as is: {e}")
+        return text
 
 
 # ============== 输出清洗 ==============
@@ -1285,9 +1303,16 @@ class LLMEngine:
         self._model, self._tokenizer = self.backend.load(model_id)
 
     def process(
-        self, text: str, vocabulary_hint: str | None = None, lang: str = i18n.ZH
+        self,
+        text: str,
+        vocabulary_hint: str | None = None,
+        lang: str = i18n.ZH,
+        keep_words: tuple[str, ...] = (),
     ) -> ProcessResult:
-        """处理文本。`lang` 是界面语言,只影响 `error` 那句原因(见 shared/i18n.py)。"""
+        """处理文本。`lang` 是界面语言,只影响 `error` 那句原因(见 shared/i18n.py)。
+
+        `keep_words` 是个人词库里带数字的词(「三六零」):转数字时不动它们。
+        """
         if not text.strip():
             # 空文本没有可整理的,别让模型对着空输入自由发挥。
             return ProcessResult(
@@ -1307,12 +1332,16 @@ class LLMEngine:
         with self._process_lock:
             self._processing = True
             try:
-                return self._generate(text, vocabulary_hint, lang)
+                return self._generate(text, vocabulary_hint, lang, keep_words)
             finally:
                 self._processing = False
 
     def _generate(
-        self, text: str, vocabulary_hint: str | None = None, lang: str = i18n.ZH
+        self,
+        text: str,
+        vocabulary_hint: str | None = None,
+        lang: str = i18n.ZH,
+        keep_words: tuple[str, ...] = (),
     ) -> ProcessResult:
         """实际的生成 + 输出清洗(调用方必须已持有 _process_lock)"""
         start_time = time.time()
@@ -1337,19 +1366,30 @@ class LLMEngine:
                 system_prompt = f"{system_prompt}\n\n{vocabulary_hint}"
             logger.info(f"Using prompt: {system_prompt[:200]}...")
 
+            # 念出来的数字先用规则写成阿拉伯数字再交给模型:值有确定答案的事不让模型猜。
+            # 放在这里而不是识别那边:
+            # - 个人词库的替换规则(识别服务里)是按识别出来的写法配的,得先换完再转;
+            #   词库里带数字的词(keep_words)转的时候避开;
+            # - 边录边识别时各段已经接好了,不会把切在两段里的一个数各转一半;
+            # - 识别服务发给客户端的「原文」是识别的原样,LLM 关着时打出来的也是;
+            #   评测和直接调 /process 的也都经过这一步。
+            # 结果不能用时退回的是没转过的原文(`original_text` 也是),和以前一样。
+            source = convert_numbers(text, keep_words)
+
             # 构建消息
             messages = [
                 {"role": "system", "content": system_prompt},
-                {"role": "user", "content": wrap_transcript(text)},
+                {"role": "user", "content": wrap_transcript(source)},
             ]
 
-            response, hit_limit = self.backend.generate(model, tokenizer, messages, text)
+            response, hit_limit = self.backend.generate(model, tokenizer, messages, source)
 
             cleaned = clean_llm_output(response)
 
             latency = (time.time() - start_time) * 1000
 
-            reason = reject_reason(text, cleaned, hit_limit)
+            # 和模型拿到的那份比:「百分之十五」→「15%」是规则转的,不是「换了一种语言」
+            reason = reject_reason(source, cleaned, hit_limit)
             if reason:
                 logger.warning(f"Discarding LLM output ({reason}): {cleaned[:200]!r}")
                 return ProcessResult(
@@ -1385,11 +1425,17 @@ class LLMEngine:
             )
 
     async def process_async(
-        self, text: str, vocabulary_hint: str | None = None, lang: str = i18n.ZH
+        self,
+        text: str,
+        vocabulary_hint: str | None = None,
+        lang: str = i18n.ZH,
+        keep_words: tuple[str, ...] = (),
     ) -> ProcessResult:
         """异步处理文本"""
         loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(None, self.process, text, vocabulary_hint, lang)
+        return await loop.run_in_executor(
+            None, self.process, text, vocabulary_hint, lang, keep_words
+        )
 
     def is_loading(self) -> bool:
         return self._loading
@@ -1657,8 +1703,12 @@ async def process_text(request: ProcessRequest, http_request: Request):
                 )
 
         hint = request.options.get("vocabulary_hint") if request.options else None
+        keep = request.options.get("keep_words") if request.options else None
         result = await engine.process_async(
-            request.text, hint if isinstance(hint, str) and hint.strip() else None, lang
+            request.text,
+            hint if isinstance(hint, str) and hint.strip() else None,
+            lang,
+            tuple(w for w in keep if isinstance(w, str)) if isinstance(keep, list) else (),
         )
         # 耗时进日志(不含文字):校准硬件配置表时要看的就是这个数。
         outcome = "ok" if result.success else f"failed: {result.error}"

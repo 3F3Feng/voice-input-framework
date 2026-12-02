@@ -275,8 +275,9 @@ async def call_llm_server(
     request_id: str = "",
     vocabulary_hint: str | None = None,
     lang: str = i18n.ZH,
+    keep_words: list[str] | None = None,
 ) -> tuple[str, float, str | None]:
-    """调用 LLM 服务器进行后处理。
+    """调用 LLM 服务器进行后处理。`keep_words`:LLM 服务转数字时要避开的词。
 
     失败时文本退回原文——这一点不变,宁可给原文也不能什么都不给。变的是
     **失败要说出来**:以前这里静默返回原文,客户端无从知道「这次没有经过后处理」,
@@ -287,14 +288,16 @@ async def call_llm_server(
         后处理成功;否则是一句给用户看的原因,此时 processed_text 就是原文。
     """
     t = i18n.t
+    options: dict = {}
+    if vocabulary_hint:
+        options["vocabulary_hint"] = vocabulary_hint
+    if keep_words:
+        options["keep_words"] = keep_words
     try:
         async with _llm_client(lang) as client:
             response = await client.post(
                 f"{LLM_SERVER_URL}/process",
-                json={
-                    "text": text,
-                    "options": {"vocabulary_hint": vocabulary_hint} if vocabulary_hint else {},
-                },
+                json={"text": text, "options": options},
                 headers={"X-Request-ID": request_id},
                 timeout=LLM_PROCESS_TIMEOUT,
             )
@@ -1211,7 +1214,10 @@ async def websocket_stream(websocket: WebSocket):
                 )
                 processed_text, llm_latency, llm_error = await _with_keepalive(
                     call_llm_server(
-                        result.text, vocabulary_hint=vocabulary.llm_hint(VOCABULARY), lang=lang
+                        result.text,
+                        vocabulary_hint=vocabulary.llm_hint(VOCABULARY),
+                        lang=lang,
+                        keep_words=vocabulary.number_words(VOCABULARY),
                     ),
                     "llm",
                     _safe_send,

@@ -50,6 +50,7 @@
    （`services/segmenter.py`），回一条 `segment`。
 4. 用户松手，客户端发 `end`。服务端只需要再识别最后一段，回 `stt_result`（识别的原文）。
 5. 开着后处理的话，服务端回 `llm_start`，把原文交给 LLM 服务，再回 `result`（整理后的文字）和 `done`。
+   LLM 服务先把念出来的数字写成阿拉伯数字（[spoken-numbers.md](spoken-numbers.md)），再交给模型。
 6. 客户端把文字输入到光标处（粘贴、模拟打字或只复制，看设置）。
 
 几条兜底：
