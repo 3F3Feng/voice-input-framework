@@ -435,10 +435,14 @@ class TestLlamaCppOutputGuards:
         assert "回答" in result.error
 
     def test_hitting_the_token_limit_is_rejected(self):
+        from services.llm_server import convert_numbers
+
         original = "我们明天下午两点半开会,记得带电脑和充电器。" * 10
         fake = FakeLlama(reply=original[:-20], finish="length")
         result = loaded_llamacpp_engine(fake).process(original)
-        assert result.success is False and result.text == original
+        # 退回的是原文,念出来的数字照样转了(「两点半」→「2点半」)
+        assert result.success is False and result.text == convert_numbers(original)
+        assert result.original_text == original
         assert "截断" in result.error
 
     def test_budget_follows_input_and_decoding_matches_mlx(self):

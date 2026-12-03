@@ -430,12 +430,13 @@ class TestInTheService:
         assert result.success and result.text == "这一单是20050块。"
         assert result.original_text == spoken
 
-    def test_falls_back_to_the_unconverted_transcript(self):
+    def test_falls_back_to_the_converted_transcript(self):
+        """结果不能用、或者模型出错时退回原文,数字照样是转过的(和 LLM 关着时一样)。"""
         spoken = "这一单是两万零五十块。"
         for reply in ("", RuntimeError("boom")):
             result = _engine(reply).process(spoken)
             assert result.success is False
-            assert result.text == spoken and result.original_text == spoken
+            assert result.text == "这一单是20050块。" and result.original_text == spoken
 
     def test_digits_are_not_mistaken_for_a_translation(self):
         """「百分之一百五十」→「150%」之后一个汉字都不剩,不是翻译。"""
@@ -513,7 +514,7 @@ class TestInTheService:
         assert sent["options"] == {}
 
     def test_dictation_shows_the_transcript_as_recognized(self, monkeypatch):
-        """客户端的「原文」是识别的原样;LLM 关着时打出来的也是。"""
+        """客户端的「原文」是识别的原样;LLM 关着、或者没做成时,打出来的数字照样转了。"""
         import base64
         import json
 
@@ -527,15 +528,22 @@ class TestInTheService:
         async def fake_transcribe(audio, language="auto", context=None):
             return srv.TranscriptionResult(text=spoken, language="zh")
 
+        llm_reply = ("一共 23500 块。", 1, None)
+
         async def fake_llm(text, *a, **k):
             assert text == spoken
-            return "一共 23500 块。", 1, None
+            return llm_reply
 
         monkeypatch.setattr(engine, "transcribe", fake_transcribe)
         monkeypatch.setattr(srv, "engine", engine)
         monkeypatch.setattr(srv, "call_llm_server", fake_llm)
         monkeypatch.setattr(srv, "LLM_SUPPORTED", True)
-        for enabled, final in [(True, "一共 23500 块。"), (False, spoken)]:
+        for enabled, reply, final in [
+            (True, llm_reply, "一共 23500 块。"),
+            (True, (spoken, 0, "连不上 LLM 服务"), "一共23500块。"),
+            (False, llm_reply, "一共23500块。"),
+        ]:
+            llm_reply = reply
             monkeypatch.setattr(srv, "LLM_ENABLED", enabled)
             got = {}
             with TestClient(srv.app).websocket_connect("/ws/stream") as ws:

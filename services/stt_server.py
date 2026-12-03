@@ -39,7 +39,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from services.diarize_engine import DIARIZE_ENABLED, DiarizationEngine
-from services import model_catalog, segmenter, vocabulary
+from services import model_catalog, segmenter, spoken_numbers, vocabulary
 from services.audio_io import UnsupportedAudio, decode_to_pcm16k
 from services.stt_engine import (
     HealthStatus,
@@ -341,7 +341,8 @@ async def call_llm_server(
         )
     latency = data.get("llm_latency_ms", 0) or 0
     # LLM 服务自己判定结果不能用(截断、答非所问、空结果、模型出错)时回
-    # 200 + success=False + error,text 就是原文。
+    # 200 + success=False + error,text 是原文(2.12.0 起是转过数字的原文)。
+    # 调用方打出去的用 `unpolished_text`,和 LLM 关着时一样。
     if data.get("success") is False:
         reason = data.get("error") or t(
             lang, "LLM 没能处理这段文字", "The LLM could not process this text"
@@ -349,6 +350,22 @@ async def call_llm_server(
         logger.warning(f"LLM post-processing rejected: {reason}")
         return data.get("text") or text, latency, reason
     return data.get("text", text), latency, None
+
+
+def unpolished_text(text: str) -> str:
+    """后处理没开、或者没做成时打出去的文字:念出来的数字照样写成阿拉伯数字。
+
+    转数字只转有把握的(services/spoken_numbers.py),和后处理开着时交给模型的是同一份,
+    所以 LLM 关着、LLM 的结果被拦下、LLM 服务连不上,打出来的数字都一样。
+    客户端「原文」那一栏(stt_result)仍是识别的原样。`VIF_SPOKEN_NUMBERS=0` 关掉;出了错用原文。
+    """
+    if not spoken_numbers.enabled():
+        return text
+    try:
+        return spoken_numbers.convert(text, vocabulary.number_words(VOCABULARY))
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Converting spoken numbers failed, using the text as is: {e}")
+        return text
 
 
 # ============== LLM 模型名缓存(R29)==============
@@ -1222,8 +1239,10 @@ async def websocket_stream(websocket: WebSocket):
                     "llm",
                     _safe_send,
                 )
+                if llm_error:
+                    processed_text = unpolished_text(result.text)
             else:
-                processed_text = result.text
+                processed_text = unpolished_text(result.text)
                 llm_latency = 0
                 llm_error = None
 
@@ -1236,7 +1255,7 @@ async def websocket_stream(websocket: WebSocket):
                     "is_final": True,
                     "stt_latency_ms": result.stt_latency_ms,
                     "llm_latency_ms": llm_latency,
-                    # 后处理开着却没做成时的原因(此时 text 是原文);没开或成功为 null。
+                    # 后处理开着却没做成时的原因(此时 text 是原文,数字照样转了);没开或成功为 null。
                     # 老客户端不认这个字段,忽略即可,协议向后兼容。
                     "llm_error": llm_error,
                     "model": result.model,

@@ -45,6 +45,7 @@ CapsWriter-Offline 的会把约数写成区间(「十五六个」→「15~16个�
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -1167,3 +1168,199 @@ def convert(text: str, keep: Iterable[str] = ()) -> str:
             out = " " + out  # all in一百 → all in 100;RTX四零九零、iPhone十五 不空
         text = text[:s] + out + text[e:]
     return text
+
+
+def enabled() -> bool:
+    """`VIF_SPOKEN_NUMBERS=0` 关掉这一步(排查问题、评测时比较用)。识别服务和 LLM 服务都看它。"""
+    return os.getenv("VIF_SPOKEN_NUMBERS", "1").strip().lower() not in ("0", "false", "off")
+
+
+# ════════════════════════════ 核对 LLM 写出来的数 ════════════════════════════
+#
+# LLM 整理完,输出里写成阿拉伯数字的数得在原文里找得到(services/llm_server.py 的 reject_reason):
+# 实测 E4B 把规则已经写好的「40021块」抄成了「4021 元」。原文这一边宁多勿少 —— 能读成数的都算上,
+# 找不到才算模型抄错或者编出来的。
+
+#: 千分位的逗号
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
+#: 分组写的长号码:138 0013 8000、010-6655-1234
+_DIGIT_GROUPS = re.compile(r"(?<![\d.])\d{2,4}(?:[- ]\d{3,8}){1,3}(?![\d.])")
+_ARABIC = re.compile(r"(?<![\d.])(\d+(?:\.\d+)*)(?:\s*(万|亿|[kK](?![A-Za-z])))?")
+_AR_SCALE = {"万": WAN, "亿": YI, "k": 1000, "K": 1000}
+_APPROX = re.compile(f"([{_D}])([{_D}])([十百千万亿])")
+#: 单位夹在中间念的小数:二十五块八、三十八度五、一米七六、九秒五八
+_UNIT_DECIMAL = re.compile(
+    f"([{_NUM}]+|\\d+)(?:块|元|度|米|秒|斤|公斤|寸)([{_D}]{{1,2}}|\\d{{1,2}})(?![{_NUM}\\d])"
+)
+#: 「三个半」「一万半」「twelve and a half」:再加半个
+_HALF = re.compile(f"([{_NUM}]+)个?半")
+
+
+def _canon(s: str) -> str:
+    try:
+        return f"{Decimal(s).normalize():f}"
+    except ArithmeticError:
+        return s
+
+
+def _join_groups(m: re.Match) -> str:
+    joined = re.sub(r"[- ]", "", m.group())
+    return joined if len(joined) >= 8 else m.group()
+
+
+def arabic_numbers(text: str) -> list[tuple[str, set[str], list[str]]]:
+    """写成阿拉伯数字的数:(写法, 这个写法可能是的值, 分组写的各组)。「35万」是 35 也是 350000;
+    「138 0013 8000」按一个数比,各组另外列出来(「1-800-555-1212」是一段一段念的)。"""
+    text = _THOUSANDS.sub("", text)
+    groups = {}
+    for m in _DIGIT_GROUPS.finditer(text):
+        joined = _join_groups(m)
+        if joined != m.group():
+            groups[joined] = re.split(r"[- ]", m.group())
+    text = _DIGIT_GROUPS.sub(_join_groups, text)
+    found = []
+    for m in _ARABIC.finditer(text):
+        num, scale = m.group(1), m.group(2)
+        if num.count(".") >= 2:  # 版本号、IP
+            found.append((num, {num}, [num]))
+            continue
+        vals = {num, _canon(num)}
+        if scale:
+            vals.add(_canon(str(Decimal(num) * _AR_SCALE[scale])))
+        found.append((num, vals, groups.get(num, [num])))
+    return found
+
+
+def _cn_piece(s: str) -> set[str]:
+    """一段没有「点」的汉字数:按带单位读、一位一位读、约数的两头,能读出来的都算。
+
+    连着的字不一定是一个数(「一千八一个月」),所以每一截都试。
+    """
+    vals = {"100"} if s in ("百", "百分") else set()  # 百分之百、百分百
+    for i in range(len(s)):
+        for j in range(i + 1, min(len(s), i + 24) + 1):
+            if v := parse_int(s[i:j]):
+                vals.add(str(v[0]))
+    if _DIGITS_ONLY.fullmatch(s):
+        vals.add(read_digits(s))
+    for m in _APPROX.finditer(s):  # 三四百、七八千、一百二三十
+        unit = UNIT.get(m[3]) or {"万": WAN, "亿": YI}[m[3]]
+        head = parse_int(s[: m.start()]) if m.start() else (0, False)
+        base = head[0] if head and not head[1] else 0
+        vals |= {str(base + DIGIT[m[1]] * unit), str(base + DIGIT[m[2]] * unit)}
+    return vals
+
+
+def _int_of(s: str) -> int | None:
+    if s.isdigit():
+        return int(s)
+    v = parse_int(s)
+    return v[0] if v else None
+
+
+def _cn_values(text: str) -> set[str]:
+    vals: set[str] = set()
+    for m in re.finditer(f"[{_NUM}点]+", text):
+        pieces = [p for p in m.group().split("点")]
+        each = [_cn_piece(p) if p else set() for p in pieces]
+        for v in each:
+            vals |= v
+        if len(pieces) >= 2 and all(each):
+            whole = sorted(each[0])[0]
+            if len(pieces) == 2 and _DIGITS_ONLY.fullmatch(pieces[1]):  # 小数:九十八点五
+                vals.add(_canon(f"{whole}.{read_digits(pieces[1])}"))
+            # 版本号、IP:二点七点二、一九二点一六八点一点一
+            vals.add(".".join(sorted(v, key=len)[0] for v in each))
+    for m in _UNIT_DECIMAL.finditer(text):
+        whole = _int_of(m[1])
+        frac = m[2] if m[2].isdigit() else read_digits(m[2])
+        if whole is not None:
+            vals.add(_canon(f"{whole}.{frac}"))
+    for m in _HALF.finditer(text):
+        if (whole := _int_of(m[1])) is not None:
+            vals.add(_canon(f"{whole}.5"))
+    return vals
+
+
+def _en_values(text: str) -> set[str]:
+    vals: set[str] = set()
+    for m in _EN_RUN.finditer(text):
+        ws = [w for w in re.findall(r"[a-z]+", m.group().lower()) if w != "a"]
+        whole, _, frac = " ".join(ws).partition(" point ")
+        wws = whole.split()
+        ints: set[str] = set()
+        # 每一截都试:two hundred and three hundred;一位一位念的接一个数:one eight hundred → 1800
+        for i in range(len(wws)):
+            for j in range(i + 1, min(len(wws), i + 8) + 1):
+                for v in (en_int(wws[i:j]), _en_digits(wws[i:j])):
+                    if v is not None:
+                        ints.add(str(v))
+                for k in range(i + 1, j):
+                    a, b = _en_digits(wws[i:k]), en_int(wws[k:j])
+                    if a is not None and b is not None:
+                        ints.add(f"{a}{b}")
+        for i in range(1, len(wws)):
+            a, b = _en_below_100(wws[:i]), _en_below_100(wws[i:])
+            if a and b is not None and b >= 10:
+                if a >= 10:  # nineteen ninety eight → 1998,说钱时是 19.99
+                    ints |= {f"{a}{b}", f"{a}.{b}"}
+                else:  # one fifty → 150,seven forty seven → 747
+                    ints.add(str(a * 100 + b))
+        vals |= ints
+        digits = [_EN_DIGIT.get(w) for w in frac.split()]
+        if frac and None not in digits:
+            vals |= {_canon(f"{v}.{''.join(map(str, digits))}") for v in ints}
+        after = text[m.end() :]
+        whole_ints = [int(v) for v in ints if v.isdigit()]
+        if re.match(r"(?:[ -]+and)?[ -]+a half\b", after, re.IGNORECASE):  # twelve and a half
+            vals |= {_canon(f"{v}.5") for v in whole_ints}
+        if o := re.match(rf"[ -]+({'|'.join(_EN_ORDINAL)})\b", after, re.IGNORECASE):
+            vals |= {str(v + _EN_ORDINAL[o[1].lower()]) for v in whole_ints}  # twenty fifth
+        if c := re.match(
+            r"[ ]+(?:dollars?|bucks|euros?)[ ]+and[ ]+((?:[a-z]+[ -]?){1,2}?)[ ]+cents?\b",
+            after,
+            re.IGNORECASE,
+        ):
+            cents = _en_below_100(c[1].lower().replace("-", " ").split())
+            if cents is not None and cents < 100:  # nineteen dollars and ninety nine cents
+                vals |= {f"{v}.{cents:02d}" for v in whole_ints}
+    return vals
+
+
+_EN_ORDINAL = {
+    w: i
+    for i, w in enumerate("first second third fourth fifth sixth seventh eighth ninth".split(), 1)
+}
+
+
+#: 规则已经写成「19 dollars and 99 cents」的,合起来是 19.99
+_AR_CENTS = re.compile(
+    r"(\d+)[ ]+(?:dollars?|bucks|euros?)[ ]+and[ ]+(\d{1,2})[ ]+cents?\b", re.IGNORECASE
+)
+
+
+def number_values(text: str) -> set[str]:
+    """文字里所有能读成数的值(十进制写法):阿拉伯数字、汉字的、英文的。"""
+    vals = set().union(*(v for _, v, _ in arabic_numbers(text))) if text else set()
+    vals |= {f"{int(m[1])}.{int(m[2]):02d}" for m in _AR_CENTS.finditer(text)}
+    return vals | _cn_values(text) | _en_values(text)
+
+
+def unseen_numbers(source: str, output: str, min_digits: int = 3) -> list[str]:
+    """`output` 里写成阿拉伯数字、`source` 里读不出来的数(按值比)。
+
+    不到 `min_digits` 位的不查:钟点(「两点半」→ 2:30、「下午三点」→ 15:00)这类换算对不上,
+    而抄掉一位、照示例补位的,实测都出在三位以上的数上。
+    """
+    known = number_values(source)
+
+    def seen(vals: set[str], parts: list[str]) -> bool:
+        if vals & known:
+            return True
+        return len(parts) > 1 and all({p, _canon(p)} & known for p in parts)
+
+    return [
+        tok
+        for tok, vals, parts in arabic_numbers(output)
+        if sum(c.isdigit() for c in tok) >= min_digits and not seen(vals, parts)
+    ]
