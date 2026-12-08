@@ -39,6 +39,55 @@ pub struct AudioRecorder {
     samples: Arc<Mutex<Vec<f32>>>,
     chunk_sender: Option<mpsc::UnboundedSender<Vec<u8>>>,
     chunk_receiver: Option<mpsc::UnboundedReceiver<Vec<u8>>>,
+    /// 麦克风真正开始录的时刻(`start()` 成功那一刻)。见 [`judge_recording`]。
+    started_at: Option<std::time::Instant>,
+}
+
+// ── 录到的东西够不够拿去识别 ──
+//
+// 以前只要按下过快捷键,松手就一定发给服务端识别:只是点了一下(手碰到、或者以为
+// 是「按一下开始」),胶囊先挂着「识别中」等服务端回话,再挂 2.5 秒「没听到声音」
+// 才消失,主窗口还弹一条「没听到声音」。这么短的录音里不可能有话。
+//
+// 用户机器上的日志(Windows,按住模式):点一下录到的是 0–4160 个采样(0–0.26 秒),
+// 最短的正常一句话是 6880 个(0.43 秒)。录到的比按住的时间短:按下要先防抖 50 ms,
+// 再开麦克风、建胶囊窗口,这期间监听线程看不到松手。所以按「录到多少」判,
+// 不按「按了多久」判。
+
+/// 录到的音频短于这个,就不可能有一句话:点一下的按法 0.26 秒以内,正常的一句 0.4 秒起。
+pub const MIN_SPEECH_AUDIO: std::time::Duration = std::time::Duration::from_millis(300);
+
+/// 录到的音频不够、而从开始录到松手也不到这么久:那就是点了一下。
+/// 超过它还几乎没有音频,是麦克风没送来声音(蓝牙耳机切模式、设备卡住),不是误触。
+pub const TAP_MAX_ELAPSED: std::time::Duration = std::time::Duration::from_millis(1000);
+
+/// 松手时对这段录音的判断。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordingVerdict {
+    /// 照常识别。
+    Transcribe,
+    /// 只是点了一下:丢掉、立刻收起胶囊,不发给服务端,也不报错。
+    Tap,
+    /// 录了一会儿,麦克风却几乎没送来声音:不发给服务端,直接说「没听到声音」。
+    NoAudio,
+}
+
+/// `samples` 是录到的采样数(`rate` Hz),`elapsed` 是从开始录到松手的时长。
+pub fn judge_recording(
+    samples: usize,
+    rate: u32,
+    elapsed: std::time::Duration,
+) -> RecordingVerdict {
+    // samples / rate 秒 >= 门槛毫秒 / 1000,化成整数比,免得浮点在门槛上差一点。
+    let enough = rate > 0
+        && samples as u128 * 1000 >= MIN_SPEECH_AUDIO.as_millis() * u128::from(rate);
+    if enough {
+        RecordingVerdict::Transcribe
+    } else if elapsed < TAP_MAX_ELAPSED {
+        RecordingVerdict::Tap
+    } else {
+        RecordingVerdict::NoAudio
+    }
 }
 
 /// 录音过程中需要让用户知道、但不至于中断录音的问题(设备回落、设备断开)。
@@ -57,6 +106,7 @@ impl AudioRecorder {
             samples: Arc::new(Mutex::new(Vec::new())),
             chunk_sender: None,
             chunk_receiver: None,
+            started_at: None,
         }
     }
 
@@ -83,6 +133,14 @@ impl AudioRecorder {
     /// 换掉了,而失败分支的 `reset()` 更会把采样缓冲一起清空。
     pub fn is_recording(&self) -> bool {
         self.is_recording.load(Ordering::SeqCst)
+    }
+
+    /// 从开始录到现在多久了。没在录(或者已经 `stop()` 过)时是 0。
+    /// 要在 `stop()` 之前问,`stop()` 会把起点清掉。
+    pub fn elapsed(&self) -> std::time::Duration {
+        self.started_at
+            .map(|t| t.elapsed())
+            .unwrap_or(std::time::Duration::ZERO)
     }
 
     /// Get a clone of the peak level Arc for external monitoring.
@@ -453,6 +511,7 @@ impl AudioRecorder {
         // push_samples() always resamples to 16 kHz before buffering.
         self.buffer_sample_rate = 16000;
         recording.store(true, Ordering::SeqCst);
+        self.started_at = Some(std::time::Instant::now());
         self.stream = Some(SendStream(Some(stream)));
         self.selected_device = device_name;
 
@@ -463,6 +522,7 @@ impl AudioRecorder {
     pub fn stop(&mut self) -> Result<(Vec<f32>, u32), String> {
         self.is_recording.store(false, Ordering::SeqCst);
         self.peak_level.store(0, Ordering::SeqCst);
+        self.started_at = None;
 
         if let Some(s) = self.stream.take() {
             drop(s);
@@ -497,6 +557,7 @@ impl AudioRecorder {
     pub fn reset(&mut self) {
         self.is_recording.store(false, Ordering::SeqCst);
         self.peak_level.store(0, Ordering::SeqCst);
+        self.started_at = None;
         self.stream = None;
         self.chunk_sender = None;
         self.chunk_receiver = None;
@@ -654,6 +715,86 @@ mod tests {
             n += 1;
         }
         assert_eq!(n as usize, callbacks);
+    }
+
+    /// 点一下快捷键:不发给服务端,胶囊立刻收起。采样数是用户机器日志里
+    /// (Windows,按住模式)点一下时真实录到的。
+    #[test]
+    fn a_quick_tap_is_discarded_not_transcribed() {
+        use std::time::Duration;
+        let ms = Duration::from_millis;
+        for samples in [0, 160, 320, 1440, 4160] {
+            assert_eq!(
+                judge_recording(samples, 16_000, ms(samples as u64 / 16 + 40)),
+                RecordingVerdict::Tap,
+                "{samples} 个采样"
+            );
+        }
+        // 没开始录就被要求停(按钮连点之类):起点是 0,也当误触收掉。
+        assert_eq!(
+            judge_recording(0, 16_000, Duration::ZERO),
+            RecordingVerdict::Tap
+        );
+    }
+
+    /// 日志里最短的几句正常说话(0.43–0.76 秒)照常识别。
+    #[test]
+    fn short_real_utterances_are_still_transcribed() {
+        use std::time::Duration;
+        for samples in [6880, 11040, 12160] {
+            assert_eq!(
+                judge_recording(samples, 16_000, Duration::from_millis(900)),
+                RecordingVerdict::Transcribe,
+                "{samples} 个采样"
+            );
+        }
+        // 刚好够门槛也算
+        assert_eq!(
+            judge_recording(4800, 16_000, Duration::from_millis(350)),
+            RecordingVerdict::Transcribe
+        );
+        // 采样率不是 16 kHz 时按秒数算,不是按采样个数
+        assert_eq!(
+            judge_recording(14_400, 48_000, Duration::from_millis(350)),
+            RecordingVerdict::Transcribe
+        );
+        assert_eq!(
+            judge_recording(4800, 48_000, Duration::from_millis(350)),
+            RecordingVerdict::Tap
+        );
+    }
+
+    /// 按了好一会儿却几乎没有音频:是麦克风的问题,要说「没听到声音」,
+    /// 不能当误触悄悄收掉(用户明明按住说了话)。
+    #[test]
+    fn a_long_hold_without_audio_reports_no_speech() {
+        use std::time::Duration;
+        assert_eq!(
+            judge_recording(0, 16_000, Duration::from_secs(3)),
+            RecordingVerdict::NoAudio
+        );
+        assert_eq!(
+            judge_recording(1600, 16_000, TAP_MAX_ELAPSED),
+            RecordingVerdict::NoAudio
+        );
+        assert_eq!(
+            judge_recording(0, 0, Duration::from_secs(2)),
+            RecordingVerdict::NoAudio
+        );
+    }
+
+    #[test]
+    fn elapsed_is_zero_when_not_recording() {
+        let mut rec = AudioRecorder::new();
+        assert_eq!(rec.elapsed(), std::time::Duration::ZERO);
+        rec.started_at = Some(std::time::Instant::now() - std::time::Duration::from_millis(500));
+        assert!(rec.elapsed() >= std::time::Duration::from_millis(500));
+        // stop / reset 之后起点清掉,下一次不会拿上一次的起点算
+        rec.stop().unwrap();
+        assert_eq!(rec.elapsed(), std::time::Duration::ZERO);
+        rec.started_at = Some(std::time::Instant::now());
+        rec.reset();
+        assert_eq!(rec.elapsed(), std::time::Duration::ZERO);
     }
 
     #[test]

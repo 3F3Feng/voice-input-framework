@@ -188,6 +188,8 @@ The full model list, how the defaults were chosen, and the differences between t
 
 The default is `left_ctrl+left_alt`: hold to talk, release to transcribe. Settings → General →
 "Recording mode" switches to press-to-start, press-again-to-stop. Press Esc while recording to discard it.
+A quick tap (under 0.3 s of audio) does not count as a recording: the indicator closes at once and nothing
+is sent to the server.
 
 - **Usable keys**: the Ctrl / Alt / Shift / Cmd (Win) modifiers, letters, digits, Space, Enter, Tab, Esc and
   F1–F20 (F1–F12 on Linux). ⌘ / Win plus a letter or digit is a system shortcut and is rejected when recording a hotkey.
