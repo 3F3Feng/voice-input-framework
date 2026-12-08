@@ -1750,6 +1750,15 @@ function openHistory(item: HistoryEntry) {
 // ── Recording ──
 /** 按钮录音的上限,和快捷键路径(hotkey.rs 的 MAX_RECORD_SECS)一致。 */
 const BUTTON_RECORD_LIMIT_MS = 5 * 60 * 1000;
+/**
+ * 按下时发出去、还没回来的 start_recording。
+ *
+ * 点一下就松时,stopRecord 在它回来之前就跑了。start_recording 和 stop_recording 在 Rust
+ * 那边是各自的异步任务,谁先拿到录音器的锁没有保证(锁正被别的命令占着时,比如列麦克风):
+ * stop 抢在前面的话,停的是一个还没开的录音器,随后 start 才把麦克风打开,之后再没人关——
+ * 麦克风一直开着,下次录音报「正在录音中」。所以 stopRecord 先等它落地,再发 stop_recording。
+ */
+let pendingStart: Promise<unknown> | null = null;
 async function startRecord() {
   if (!canRecord.value || loading.value) return;
   if (recording.value) return;  // state lock: prevent double-trigger
@@ -1757,7 +1766,12 @@ async function startRecord() {
   try {
     loading.value = false;
     resetResult();
-    await invoke("start_recording");
+    pendingStart = invoke("start_recording");
+    await pendingStart;
+    // 等它回来的这段时间里按钮已经松开了(点一下就松):stopRecord 已经把 recording 收回
+    // false,停录音、识别都归它管。这里再起计时器就没人关了——以前 4 分 30 秒后还会弹
+    // 「还剩 30 秒」,5 分钟时调的 stopRecord 又直接返回。
+    if (!recording.value) return;
     elapsedMs.value = 0;
     // 快捷键路径的 5 分钟上限在 Rust 那边(hotkey.rs 的 record_limit_step),按钮路径
     // 以前没有任何上限:鼠标一直按着就一直录。和快捷键保持一致:提前 30 秒提醒,
@@ -1776,6 +1790,8 @@ async function startRecord() {
   } catch (e) {
     toast(t(`录音失败: ${e}`, `Recording failed: ${e}`), "err");
     recording.value = false;
+  } finally {
+    pendingStart = null;
   }
 }
 
@@ -1788,6 +1804,14 @@ async function stopRecord() {
   processingMs.value = 0;
   processingTimerInterval = setInterval(() => { processingMs.value += 100; }, 100);
   try {
+    // 点一下就松:start_recording 还没回来,先等它落地(见 pendingStart)。
+    // 没开起来的话 startRecord 已经报了错,这里没有东西可停,也不该再发 stop_recording
+    // (停一个没开的录音器也会照样走一遍识别,多弹一条提示)。
+    if (pendingStart && !(await pendingStart.then(() => true, () => false))) {
+      loading.value = false;
+      if (processingTimerInterval) { clearInterval(processingTimerInterval); processingTimerInterval = null; }
+      return;
+    }
     await invoke<string>("stop_recording");
   } catch (e) {
     loading.value = false;
