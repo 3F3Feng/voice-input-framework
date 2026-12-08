@@ -744,7 +744,8 @@ onMounted(async () => {
   await on<null>("hotkey-release", () => {
     if (step.value === "output" && tryState.value === "recording" && !holding.value) tryState.value = "processing";
   });
-  await on<null>("recording-cancelled", () => {
+  // Esc 放弃(载荷 null),或者录得太短、后端没拿去识别("too_short",这时可能已经进了「识别中」)。
+  await on<string | null>("recording-cancelled", () => {
     if (step.value === "output") { tryState.value = "idle"; holding.value = false; }
   });
   await on<string>("transcribe-done", text => {
