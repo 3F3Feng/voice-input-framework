@@ -260,6 +260,10 @@ pub fn start_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Res
     }
 }
 
+/// `recording-cancelled` 事件的载荷:录音太短(点了一下),没拿去识别。
+/// 按 Esc 放弃时载荷是 null。App.vue / Onboarding.vue 按这个串认。
+pub(crate) const RECORDING_TOO_SHORT: &str = "too_short";
+
 /// 正在进行的边录边传会话(见 `stt::LiveSession`)。按下时建,松手时交给转写。
 /// 丢掉它(Esc 放弃、下一次按下时替换)就是告诉服务端这段不要了。
 static LIVE_SESSION: Mutex<Option<stt::LiveSession>> = Mutex::new(None);
@@ -273,13 +277,51 @@ pub(crate) fn cancel_live_transcription() {
 
 /// Stop recording: capture samples, hide indicator, spawn transcription.
 /// Extracted so both Tauri commands and the hotkey thread use the same code path.
+///
+/// 录到的太短(点了一下)时不识别:立刻收起胶囊,发 `recording-cancelled`("too_short")。
+/// 这时调用方往往已经发过 `hotkey-release`,前端两个事件都要收得住。
 pub fn stop_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Result<String, String> {
-    let (chunk_rx, fallback_samples, src_rate) = {
+    let (chunk_rx, fallback_samples, src_rate, elapsed) = {
         let mut recorder = state.recorder.lock().map_err(|e| e.to_string())?;
         let chunk_rx = recorder.take_chunk_receiver();
+        // `stop()` 会清掉起点,得先问。
+        let elapsed = recorder.elapsed();
         let (samples, rate) = recorder.stop()?;
-        (chunk_rx, samples, rate)
+        (chunk_rx, samples, rate, elapsed)
     };
+
+    // 点一下就松手、或者麦克风几乎没送来声音:不发给服务端(见 `audio::judge_recording`)。
+    let verdict = audio::judge_recording(fallback_samples.len(), src_rate, elapsed);
+    if verdict != audio::RecordingVerdict::Transcribe {
+        // 边录边传的连接按下时就建了:丢掉会话,后台任务会告诉服务端 `cancel` 并关连接。
+        cancel_live_transcription();
+        drop(chunk_rx);
+        if verdict == audio::RecordingVerdict::Tap {
+            log_info!(
+                "[stop] 录到 {} 个采样({} ms),当成点了一下:不识别,收起胶囊",
+                fallback_samples.len(),
+                elapsed.as_millis()
+            );
+            // 不留「识别中」「没听到声音」:立刻关。前端收到后收起录音 / 识别中的状态。
+            let _ = indicator::hide(app);
+            let _ = app.emit("recording-cancelled", RECORDING_TOO_SHORT);
+        } else {
+            log_warn!(
+                "[stop] 录了 {} ms 只收到 {} 个采样,麦克风可能没送来声音;不发给服务端",
+                elapsed.as_millis(),
+                fallback_samples.len()
+            );
+            // 和服务端回「没听到声音」时一样:胶囊上停一会儿灰点,主窗口弹提示。
+            indicator::show_failure(app, stt::NO_SPEECH);
+            let _ = app.emit("transcribe-error", stt::NO_SPEECH.to_string());
+            let app_handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                indicator::hide_later(&app_handle, indicator::FAILURE_LINGER).await;
+            });
+        }
+        return Ok(String::new());
+    }
+
     // 必须在 `recorder.stop()` 之后取:stop 放掉了采集端的 sender,会话才知道音频到头了。
     let live = LIVE_SESSION.lock().ok().and_then(|mut l| l.take());
     let live_mode = live.is_some();
@@ -298,11 +340,12 @@ pub fn stop_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Resu
     }
 
     log_info!(
-        "[stop] live={}, stream={}, fallback_samples={}, src_rate={}",
+        "[stop] live={}, stream={}, fallback_samples={}, src_rate={}, elapsed_ms={}",
         live_mode,
         stream.is_some(),
         fallback_samples.len(),
-        src_rate
+        src_rate,
+        elapsed.as_millis()
     );
 
     let (host, language) = {

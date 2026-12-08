@@ -3766,12 +3766,18 @@ onMounted(async () => {
     if (serverMode.value === "local") await refreshServers();
   });
   // 录音中按了 Esc:这一段不要了。收起录音状态,不进入「识别中」。
-  listen("recording-cancelled", () => {
+  // 载荷是 "too_short" 时是录得太短(只点了一下快捷键 / 按钮),后端没拿去识别。
+  // 这时 hotkey-release(或按钮的 stopRecord)已经把界面切到了「识别中」,也要一起收掉。
+  listen<string | null>("recording-cancelled", (event) => {
     recording.value = false;
     loading.value = false;
+    llmProcessing.value = false;
     if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
     if (levelInterval) { clearInterval(levelInterval); levelInterval = null; }
-    toast(t("已取消这一段录音", "Recording discarded"), "info");
+    if (processingTimerInterval) { clearInterval(processingTimerInterval); processingTimerInterval = null; }
+    // 后端已经记过日志,toast 不再重复记。
+    if (event.payload === "too_short") toast(t("录音太短，没有识别", "Too short to transcribe"), "info", false);
+    else toast(t("已取消这一段录音", "Recording discarded"), "info");
   });
   // 托盘菜单里的「检查更新」「设置」。以前前端听着 tray-check-update，却没有任何地方发它。
   // 检查结果显示在「关于」页，得切过去，不然用户看到的是一个跟更新无关的页面。
