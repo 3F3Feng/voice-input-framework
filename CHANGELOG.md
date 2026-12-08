@@ -5,7 +5,7 @@
 [CHANGELOG-server.md](CHANGELOG-server.md)。2.7.2 及更早两边共用一个版本号,下面那些版本里
 两边的改动写在一起。
 
-## [Unreleased]
+## [2.8.1] - 2026-12-08
 
 ### Fixed
 
