@@ -389,7 +389,8 @@ pub fn stop_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Resu
                 }
                 indicator::hide_later(&app_handle, std::time::Duration::from_millis(500)).await;
                 tray::remember_result(&app_handle, &text);
-                let _ = app_handle.emit("transcribe-done", text);
+                let _ = app_handle.emit("transcribe-done", text.clone());
+                auto_output_after_transcribe(&app_handle, &text).await;
             }
             Err(e) => {
                 eprintln!("[transcribe] Error: {}", e);
@@ -1366,6 +1367,82 @@ async fn auto_input(
         return result;
     }
     deliver_text(&app, &text).await
+}
+
+/// 转写完成后按设置把结果自动送进用户正在用的窗口,做完发 `auto-input` 给前端弹提示。
+///
+/// 以前这一步在主窗口的 webview 里(App.vue 收 `transcribe-done` → `document.hasFocus()`
+/// → `invoke("auto_input")`),于是「结果进不进得去」取决于主窗口 webview 的状态。
+/// 开机自启 + 「启动时最小化」时主窗口建出来就藏起来、从没显示过。按日志和代码推断:
+/// wry 建 WebView2 时 `MoveFocus` 把焦点给了它,窗口随即被藏起(开机时本应用拿不到前台,
+/// 窗口也从没真正激活过),没有任何东西把焦点收回去,webview 里的 `hasFocus()` 一直是
+/// true —— 每一句都被当成「主窗口在前台」跳过,只弹了一条看不见的提示。用户把主界面
+/// 点开一次再关掉,焦点正常交接过一次,之后就好了。前端监听本身是在跑的:那几句都进了
+/// 识别历史(历史是同一个监听里记的)。
+///
+/// 现在识别历史照样由前端记,输出这一步不再经过 webview;「本应用在不在前台」问的是
+/// 窗口系统。
+async fn auto_output_after_transcribe(app: &tauri::AppHandle, text: &str) {
+    if text.is_empty() {
+        return;
+    }
+    let Some((enabled, method)) = app
+        .state::<AppState>()
+        .config
+        .lock()
+        .ok()
+        .map(|c| (c.ui.auto_input, c.ui.input_method))
+    else {
+        return;
+    };
+    // 只复制时用不着问前台是谁。
+    let in_front = enabled && method != config::InputMethod::Copy && app_in_front(app);
+    let report = match input::decide_auto_output(enabled, method, in_front) {
+        input::AutoOutput::Off => return,
+        input::AutoOutput::SkipAppInFront => {
+            log_info!("[output] 本应用的窗口在前台,这一句没有自动输入");
+            input::AutoInputReport::AppInFront
+        }
+        input::AutoOutput::Deliver => match deliver_text(app, text).await {
+            Ok(()) => {
+                log_info!(
+                    "[output] 自动输入完成({:?},{} 字)",
+                    method,
+                    text.chars().count()
+                );
+                if method == config::InputMethod::Copy {
+                    input::AutoInputReport::Copied
+                } else {
+                    input::AutoInputReport::Inserted
+                }
+            }
+            Err(e) => {
+                log_error!("[output] 自动输入失败: {}", e);
+                input::AutoInputReport::Failed { message: e }
+            }
+        },
+    };
+    let _ = app.emit("auto-input", report);
+}
+
+/// 本应用的窗口是不是在前台 —— 这时自动输入只会敲给自己。问窗口系统,不问 webview。
+fn app_in_front(app: &tauri::AppHandle) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        let _ = app;
+        input::foreground_is_this_process()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let Some(window) = app.get_webview_window("main") else {
+            return false;
+        };
+        input::window_in_front(
+            window.is_visible().unwrap_or(false),
+            window.is_minimized().unwrap_or(false),
+            window.is_focused().unwrap_or(false),
+        )
+    }
 }
 
 /// 在主线程上跑一段键盘模拟,等它跑完再拿结果。

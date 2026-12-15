@@ -884,6 +884,12 @@ interface VoiceInputConfig {
 }
 /** 与 src-tauri/src/history.rs 的 HistoryEntry 对应。`original` 只在和结果不同时才有。 */
 interface HistoryEntry { id: number; ts: number; text: string; original?: string | null; model?: string | null; }
+/** `auto-input` 事件:Rust 转写完自动输出的结果(input.rs `AutoInputReport`,形状有测试钉着)。 */
+type AutoInputReport =
+  | { kind: "inserted" }
+  | { kind: "copied" }
+  | { kind: "app_in_front" }
+  | { kind: "failed"; message: string };
 /** get_audio_devices 的真实返回：见 src-tauri/src/audio.rs 的 AudioDeviceInfo。
  *  这里以前声明成 Record<string, string>，于是下拉框把整个对象序列化出来当选项名，
  *  选中后写进 cfg.audio.device 的也是个对象，serde 那头直接拒收。 */
@@ -3815,24 +3821,22 @@ onMounted(async () => {
       addToHistory(text, resultOriginal.value);
       // 向导的「试一下」自己会显示结果,这里再弹一条就盖在向导上了。
       if (!showOnboarding.value) toast(t("识别完成", "Transcription done"), "ok");
-      // 自动输入失败(最常见是缺「辅助功能」权限)必须让用户看见:
-      // 以前这里 catch 成空函数,转录一切正常但目标窗口什么都没出现。
-      if (autoInputEnabled.value) {
-        // 主窗口正在前台时,焦点就在本应用自己身上,自动输入只会敲给自己。
-        // 不输,提示用户用「输入」按钮(它会先把前台交还给上一个应用)。
-        if (inputMethod.value === "copy") {
-          // 只复制不碰任何窗口,主窗口在不在前台都无所谓。
-          invoke("auto_input", { text })
-            .then(() => toast(t("已复制到剪贴板", "Copied to clipboard"), "ok"))
-            .catch(e => toast(`${e}`, "err"));
-        } else if (document.hasFocus()) {
-          toast(t("主窗口在前台,结果没有自动输入;点「⌨️ 输入」发送到上一个窗口",
-            "The main window is in front, so the result wasn't auto-inserted; click “⌨️ Insert” to send it to the previous window"), "info");
-        } else {
-          invoke("auto_input", { text }).catch(e => { toast(`${e}`, "err"); refreshPermissions(); });
-        }
-      }
+      // 自动输入不在这里做:Rust 转写完就自己送出去,做完发 `auto-input`(见下面)。
+      // 以前这里用 document.hasFocus() 判断主窗口在不在前台再 invoke —— 开机自启、
+      // 主窗口从没显示过时那个 webview 一直以为自己有焦点,每一句都被跳过了。
     }
+  });
+
+  // Rust 自动输出的结果(lib.rs `auto_output_after_transcribe`)。Rust 已经记过日志,toast 不再重复记。
+  // 失败(最常见是缺「辅助功能」权限)必须让用户看见:以前出过「转录一切正常、目标窗口什么都没出现」。
+  listen<AutoInputReport>("auto-input", (event) => {
+    const r = event.payload;
+    if (r.kind === "copied") toast(t("已复制到剪贴板", "Copied to clipboard"), "ok", false);
+    else if (r.kind === "app_in_front") {
+      // 本应用自己在前台,自动输入只会敲给自己:没输,提示用「输入」按钮(它会先把前台交还给上一个应用)。
+      toast(t("主窗口在前台,结果没有自动输入;点「⌨️ 输入」发送到上一个窗口",
+        "The main window is in front, so the result wasn't auto-inserted; click “⌨️ Insert” to send it to the previous window"), "info", false);
+    } else if (r.kind === "failed") { toast(r.message, "err", false); refreshPermissions(); }
   });
 
   // 与 stt.rs 的 `NO_SPEECH` 逐字一致。录到的是静音 / 什么都没识别出来时后端发的就是它：
