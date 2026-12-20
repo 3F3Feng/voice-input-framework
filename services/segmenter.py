@@ -12,6 +12,8 @@ gui/src-tauri/src/stt.rs 的 `LiveSession`),服务端每攒够一段就在后台
   `STTEngine._model_thread`),转完一段才排下一段,结果天然按顺序。
 - **上下文**:上一段的末尾一小截和热词一起作为识别上下文(Qwen3-ASR 的
   system prompt / whisper 的 initial_prompt),段首的同音字、专名跟得上前文。
+  第一段没有上一段,用客户端发来的光标前的文字(`set_preceding`,见
+  services/dictation_context.py)。
 - **取消**:客户端放弃或断开时不再排新的段;正在跑的那一段(最多几秒)跑完即丢。
 """
 
@@ -113,6 +115,8 @@ class SegmentedTranscriber:
         #: 还没切出去的音频(已经切出去的那部分不再留着)。
         self._pending = bytearray()
         self._texts: list[str] = []
+        #: 光标前已经写着的文字:还没有转好的段时,拿它当上下文。
+        self._preceding = ""
         self._task: asyncio.Task | None = None
         self._error: BaseException | None = None
         self._finishing = False
@@ -144,8 +148,12 @@ class SegmentedTranscriber:
         del self._pending[:cut]
         self._task = asyncio.ensure_future(self._run(segment))
 
+    def set_preceding(self, text: str) -> None:
+        """光标前已经写着的文字(上下文感知)。只影响之后才开始转的段:正在转的那段来不及了。"""
+        self._preceding = text or ""
+
     def _context(self) -> str | None:
-        previous = next((t for t in reversed(self._texts) if t.strip()), "")
+        previous = next((t for t in reversed(self._texts) if t.strip()), self._preceding)
         return segment_context(self._hotwords, previous)
 
     async def _timed(self, pcm: bytes) -> str:
