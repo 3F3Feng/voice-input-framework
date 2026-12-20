@@ -221,6 +221,11 @@ pub struct UiConfig {
     /// 是常用需求;关掉是隐私选项,关了之后新结果只留在本次会话的内存里。
     #[serde(default = "default_true")]
     pub save_history: bool,
+    /// 上下文感知(见 context.rs):录音时把前台应用名、窗口标题和最近输进这个窗口的几句
+    /// 发给识别服务,用来判断同音字、人名和术语怎么写。默认开,老配置读出来也是开;
+    /// 关掉就什么都不发,记着的句子也一起忘掉。
+    #[serde(default = "default_true")]
+    pub context_awareness: bool,
     /// 首次启动向导(F1)走完 / 跳过了没有。
     ///
     /// 默认 false,老配置里也没有这个字段、读出来同样是 false —— 光看它分不出
@@ -349,6 +354,7 @@ impl Default for VoiceInputConfig {
                 output_choice_made: false,
                 input_method: InputMethod::default(),
                 save_history: true,
+                context_awareness: true,
                 onboarding_done: false,
                 language: default_language(),
             },
@@ -571,6 +577,7 @@ impl VoiceInputConfig {
                 output_choice_made: false,
                 input_method: InputMethod::default(),
                 save_history: true,
+                context_awareness: true,
                 onboarding_done: false,
                 language: default_language(),
             },
@@ -837,6 +844,14 @@ mod tests {
         let cfg: VoiceInputConfig = serde_json::from_str(LEGACY_CONFIG).unwrap();
         assert!(cfg.ui.save_history);
         assert!(VoiceInputConfig::default().ui.save_history);
+    }
+
+    /// 上下文感知默认开:新装的、老配置升级上来的都是开。
+    #[test]
+    fn context_awareness_is_on_by_default() {
+        let cfg: VoiceInputConfig = serde_json::from_str(LEGACY_CONFIG).unwrap();
+        assert!(cfg.ui.context_awareness);
+        assert!(VoiceInputConfig::default().ui.context_awareness);
     }
 
     /// 没用的三个 UI 字段缺了也要读得出来(将来删掉它们时不至于读坏新配置)。
