@@ -86,9 +86,7 @@ def resolve(
         publish = True
     elif beta_version:
         if not BETA_RE.match(beta_version):
-            raise MetaError(
-                f"beta_version {beta_version!r} 不是测试版号,要写成 2.9.0-beta.1 这样"
-            )
+            raise MetaError(f"beta_version {beta_version!r} 不是测试版号,要写成 2.9.0-beta.1 这样")
         version = beta_version
     else:
         # 手动触发、没填测试版号:只构建,不发布(以前的行为)。

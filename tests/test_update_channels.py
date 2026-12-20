@@ -11,9 +11,7 @@ import re
 from pathlib import Path
 
 project_dir = Path(__file__).parent.parent
-WORKFLOW = (project_dir / ".github" / "workflows" / "build-release.yml").read_text(
-    encoding="utf-8"
-)
+WORKFLOW = (project_dir / ".github" / "workflows" / "build-release.yml").read_text(encoding="utf-8")
 UPDATE_RS = (project_dir / "gui" / "src-tauri" / "src" / "update.rs").read_text(encoding="utf-8")
 TAURI_CONF = json.loads(
     (project_dir / "gui" / "src-tauri" / "tauri.conf.json").read_text(encoding="utf-8")
