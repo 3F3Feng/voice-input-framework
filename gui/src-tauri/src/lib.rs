@@ -1883,7 +1883,7 @@ async fn set_ui_language(app: tauri::AppHandle, lang: String) -> Result<(), Stri
     Ok(())
 }
 
-/// 托盘有没有建成。建不成时前端要告诉用户:关窗只是最小化,退出在「关于」里。
+/// 托盘有没有建成。建不成时前端要告诉用户:关窗只是最小化,退出在设置的「常规」里。
 #[tauri::command]
 async fn tray_available() -> Result<bool, String> {
     Ok(tray::available())
@@ -2056,7 +2056,7 @@ pub fn run() {
             // 再加上「启动时最小化」和「关窗只是隐藏」,应用就既看不见也退不出。
             if let Err(e) = tray::setup(app) {
                 log_error!(
-                    "[tray] 系统托盘创建失败({}):主窗口不会被隐藏,关闭按钮改为最小化;退出请用「设置 → 关于 → 退出应用」",
+                    "[tray] 系统托盘创建失败({}):主窗口不会被隐藏,关闭按钮改为最小化;退出请用「设置 → 常规 → 退出应用」",
                     e
                 );
             }

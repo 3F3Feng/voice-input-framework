@@ -271,8 +271,8 @@ impl Blocker {
             )
             .to_string(),
             Blocker::NoRepo => t(
-                "没有配置可用的仓库路径(「服务 → 服务器」里),不知道该更新哪个目录。",
-                "No usable repository path is configured (under Service → Server), so there's nothing to update.",
+                "没有配置可用的仓库路径(「设置 → 服务 → 高级」里),不知道该更新哪个目录。",
+                "No usable repository path is configured (under Settings → Service → Advanced), so there's nothing to update.",
             )
             .to_string(),
             Blocker::NotGitRepo => t(

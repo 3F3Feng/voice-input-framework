@@ -190,7 +190,7 @@ uv run python -m services.stt_server
 到 [Issues](https://github.com/3F3Feng/voice-input-framework/issues/new/choose) 新建一个「测试反馈」。请带上:
 
 1. **你的环境**:Windows 版本、有没有 NVIDIA 显卡;Android 手机型号和系统版本;客户端版本号
-   (「设置 → 关于」)。
+   (「设置 → 更新」)。
 2. **你做了什么、期望什么、实际怎么了**。能复现的话写下步骤。
 3. **日志**:
    - 桌面客户端:「设置 → 日志」→「复制诊断信息」,粘进 Issue。应用崩溃过的话,下次启动会提示

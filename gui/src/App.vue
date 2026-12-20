@@ -10,638 +10,711 @@
         <span class="conn-text" :title="connView.title">{{ connView.text }}</span>
       </div>
       <div class="header-right">
-        <button class="header-btn" @click="showSettings = !showSettings" :class="{ active: showSettings }">
-          {{ showSettings ? '✕' : '⚙' }}
+        <button class="header-btn" :class="{ active: showSettings }" @click="showSettings = !showSettings"
+          :title="showSettings ? t('关闭设置', 'Close settings') : t('设置', 'Settings')"
+          :aria-label="showSettings ? t('关闭设置', 'Close settings') : t('设置', 'Settings')">
+          <Icon :name="showSettings ? 'close' : 'settings'" :size="17" />
         </button>
       </div>
     </header>
 
-    <!-- Toast -->
-    <div class="toast-container">
+    <!-- 提示消息:成功的几秒后自己消失(鼠标放上去时不走),错误的留到点 ✕。见 toast()。 -->
+    <div class="toast-container" role="status" aria-live="polite">
       <transition-group name="toast">
-        <div v-for="ts in toasts" :key="ts.id" :class="['toast', ts.type]">{{ ts.msg }}</div>
+        <div v-for="ts in toasts" :key="ts.id" :class="['toast', ts.type]"
+          @mouseenter="holdToast(ts)" @mouseleave="releaseToast(ts)">
+          <span class="toast-msg">{{ ts.msg }}</span>
+          <span v-if="ts.count > 1" class="toast-count">×{{ ts.count }}</span>
+          <button class="toast-close" :aria-label="t('关闭', 'Dismiss')" @click="dismissToast(ts.id)">✕</button>
+        </div>
       </transition-group>
     </div>
 
-    <!-- Settings Panel -->
+    <!-- Settings Panel:左边分区导航,右边只滚当前这一区。 -->
     <transition name="slide">
       <div v-if="showSettings" class="settings-panel">
-        <nav class="tabs">
-          <button v-for="tb in visibleTabs" :key="tb.id"
-            :class="['tab', { active: tab === tb.id }]" @click="tab = tb.id">{{ tb.label }}</button>
+        <nav class="side-nav" :aria-label="t('设置分区', 'Settings sections')">
+          <button v-for="tb in visibleTabs" :key="tb.id" :class="['nav-item', { active: tab === tb.id }]"
+            :aria-current="tab === tb.id ? 'page' : undefined" @click="tab = tb.id">
+            <Icon :name="tb.icon" :size="17" />
+            <span class="nav-label">{{ tb.label }}</span>
+            <span v-if="navBadge(tb.id)" class="nav-dot"></span>
+          </button>
+          <!-- 版本号以前在窗口最底下单占一行;现在放这里,点一下去「更新」。 -->
+          <button v-if="build.version" class="nav-version" :title="`build ${build.build_id} · ${build.built_at}`"
+            @click="tab = 'update'">v{{ build.version }}</button>
         </nav>
-        <div class="settings-scroll">
-          <!-- 服务 -->
-          <template v-if="tab === 'service'">
-          <div class="s-row wizard-entry">
-            <span class="s-tip" style="margin:0;flex:1">{{ t('不想一项项手动配?向导会带你走一遍:服务、权限、输出方式、试说一句。', 'Rather not set things up one by one? The wizard walks you through the service, permissions, output method and a test phrase.') }}</span>
-            <button class="s-btn" @click="openWizard">{{ t('打开设置向导', 'Open setup wizard') }}</button>
-          </div>
-          <!-- 服务版本:应用内更新只换客户端,仓库里的服务可能还是旧的(见 service_update.rs)。
-               本地模式下一直显示(能随时检查、随时更新);远程模式只在版本对不上时出现。 -->
-          <div v-if="showVersionSection" class="s-section">
-            <div class="s-title">{{ t('服务版本', 'Service version') }}</div>
-            <!-- 服务代码和上游比。服务端有自己的版本号,每个改动都涨、都在 CHANGELOG-server.md 里
-                 记一节:落后时先说这次会从哪一版到哪一版、这几版换了什么(后端读的是上游那一份,
-                 见 service_update.rs 的 check_code),再列提交。 -->
-            <template v-if="serverMode === 'local'">
-              <div class="s-row" style="margin-top:0">
-                <span class="s-tip" style="margin:0;flex:1">{{ codeStatusText }}</span>
-                <button class="s-btn" @click="checkServiceCode(true)" :disabled="codeChecking || svcUpdating">{{ codeChecking ? t('检查中…', 'Checking…') : t('检查服务更新', 'Check for service updates') }}</button>
+
+        <div class="settings-content" ref="settingsContentRef">
+          <!-- ── 常规 ── -->
+          <template v-if="tab === 'general'">
+            <section class="grp">
+              <h3 class="grp-title">{{ t('外观与启动', 'Appearance & startup') }}</h3>
+              <div class="card">
+                <SettingRow label="界面语言 / Language" label-for="set-ui-lang">
+                  <select id="set-ui-lang" class="s-select compact" v-model="uiLanguage" @change="onUiLanguageChange">
+                    <option value="auto">{{ t('跟随系统', 'System default') }}</option>
+                    <option value="zh">中文</option>
+                    <option value="en">English</option>
+                  </select>
+                </SettingRow>
+                <SettingRow :label="t('开机自启动', 'Start at login')" label-for="set-autostart">
+                  <ToggleSwitch id="set-autostart" v-model="autoStart" @change="toggleAutoStart" />
+                </SettingRow>
+                <SettingRow :label="t('启动时最小化', 'Start minimized')" label-for="set-start-min">
+                  <ToggleSwitch id="set-start-min" v-model="startMinimized" @change="toggleStartMinimized" />
+                </SettingRow>
               </div>
-              <div v-if="serverVersionChangeText" class="s-tip svc-version-change">{{ serverVersionChangeText }}</div>
-              <div v-for="n in serverNotes" :key="n.version" class="s-tip svc-note">
-                <div class="svc-note-head">v{{ n.version }} · {{ n.date }}</div>
-                <div class="svc-note-body">{{ n.body }}</div>
+            </section>
+
+            <section class="grp">
+              <h3 class="grp-title">{{ t('隐私', 'Privacy') }}</h3>
+              <div class="card">
+                <SettingRow :label="t('保存识别历史', 'Save transcription history')" label-for="set-history"
+                  :help="saveHistory
+                    ? t(`存在本机的应用数据目录里(最多 ${HISTORY_CAP} 条),不会上传。重启后主界面仍能搜到、再次输入。`, `Kept in this computer's app data folder (up to ${HISTORY_CAP} entries), never uploaded. Still searchable and reusable from the main window after a restart.`)
+                    : t('新的识别结果只留到这次退出为止,不写进磁盘。', 'New results are kept only until you quit and are never written to disk.')">
+                  <ToggleSwitch id="set-history" v-model="saveHistory" @change="onSaveHistoryToggle" />
+                </SettingRow>
+                <!-- 关掉保存时问一次已有的要不要删:关开关的人多半是不想留痕,
+                     但也可能只是不想再存新的,替他删掉就找不回来了。 -->
+                <div v-if="askClearHistory" class="card-note ask">
+                  <span class="grow">{{ t(`已停止保存。已有的 ${historyTotal} 条记录要一起删掉吗?`, `Saving is off. Delete the ${historyTotal} existing entries too?`) }}</span>
+                  <button class="s-btn danger" @click="confirmClearHistory">{{ t('删除', 'Delete') }}</button>
+                  <button class="s-btn" @click="askClearHistory = false">{{ t('保留', 'Keep') }}</button>
+                </div>
+                <SettingRow :label="t('上下文感知', 'Context awareness')" label-for="set-context"
+                  :help="contextAwareness
+                    ? t('说话时把当前应用名、窗口标题和最近输进这个窗口的几句发给识别服务,用来判断同音字、人名和术语怎么写。只发给你配置的服务,不翻译你说的英文。', 'While you speak, the current app name, window title and the last few lines you dictated into that window go to your speech service to pick the right homophones, names and terms. They go only to the service you configured; English you speak is never translated.')
+                    : t('不发任何上下文;记着的最近几句已经忘掉,之后也不再记。', 'No context is sent; the recent lines it remembered are forgotten and no new ones are kept.')">
+                  <ToggleSwitch id="set-context" v-model="contextAwareness" @change="onContextAwarenessToggle" />
+                </SettingRow>
               </div>
-              <div v-if="codeStatus?.new_commits?.length" class="s-tip svc-commits">
-                <div v-for="c in codeStatus.new_commits" :key="c">· {{ c }}</div>
-                <div v-if="codeStatus.behind > codeStatus.new_commits.length">{{ t(`……共 ${codeStatus.behind} 个`, `…${codeStatus.behind} in total`) }}</div>
+            </section>
+
+            <section class="grp">
+              <h3 class="grp-title">{{ t('应用', 'App') }}</h3>
+              <div class="card">
+                <SettingRow :label="t('设置向导', 'Setup wizard')"
+                  :help="t('不想一项项手动配?向导会带你走一遍:服务、权限、输出方式、试说一句。', 'Rather not set things up one by one? The wizard walks you through the service, permissions, output method and a test phrase.')">
+                  <button class="s-btn" @click="openWizard">{{ t('打开向导', 'Open wizard') }}</button>
+                </SettingRow>
+                <!-- 托盘建不成（Linux 缺 AppIndicator 等）时，托盘里的「退出」不存在，
+                     关闭按钮又只是最小化——这里是唯一的退出口。 -->
+                <SettingRow :label="t('退出应用', 'Quit app')"
+                  :help="trayOk ? t('关闭按钮只是收起窗口，快捷键仍在后台工作；托盘菜单里也能退出。', 'The close button only hides the window; the hotkey keeps working in the background. You can also quit from the tray menu.') : undefined">
+                  <button class="s-btn danger" @click="quitApp">{{ t('退出', 'Quit') }}</button>
+                </SettingRow>
+                <div v-if="!trayOk" class="card-note warn">⚠ {{ t('系统托盘没能创建（原因见「日志」），关闭按钮只会最小化窗口；要退出请点上面的按钮。', "The system tray couldn't be created (see Logs for why), so the close button only minimizes the window; use the button above to quit.") }}</div>
               </div>
-            </template>
-            <template v-if="versionReport?.services_older">
-              <div class="s-tip srv-problem" style="margin-top:0">⚠ {{ t(`服务端是 ${olderServicesText},这个应用(v${clientVersion})需要服务端不低于 v${minServerVersion}。`, `The services are ${olderServicesText}; this app (v${clientVersion}) needs the server to be at least v${minServerVersion}.`) }}</div>
-              <div v-if="serverMode === 'local'" class="s-tip">{{ t('应用内更新只更新客户端;STT / LLM 服务跑的是本机仓库里的代码,要单独更新。不更新的话,新版客户端用到的功能会对着旧服务失效,新版要求的依赖(比如新默认 LLM 需要的 mlx-lm 0.31.2)也不会装上。', "In-app updates only update the client; the STT / LLM services run the code in your local repository and must be updated separately. Otherwise features the new client relies on fail against the old services, and dependencies the new release needs (e.g. mlx-lm 0.31.2 for the new default LLM) are never installed.") }}</div>
-              <div v-else class="s-tip">{{ t('远程服务器上的服务端版本太低,这个客户端用到的部分功能可能用不了。请在那台机器的仓库里运行 git pull --ff-only 和 scripts/setup-env.sh(Windows 用 setup-env.ps1),再重启服务。', 'The server on the remote machine is older than this app needs, so some of its features may not work. On that machine, run git pull --ff-only and scripts/setup-env.sh (setup-env.ps1 on Windows) in the repository, then restart the services.') }}</div>
-            </template>
-            <template v-if="serverMode === 'local'">
-              <div class="s-row" style="margin-top:6px">
-                <span class="s-tip" style="margin:0;flex:1">{{ t('一键更新:在仓库里 git pull --ff-only、重跑建环境脚本,再重启本应用启动的服务。仓库有未提交的改动、分支分叉,或者有不是本应用启动的服务在跑时,会停下来并告诉你怎么手动做。', "One-click update: git pull --ff-only in the repository, rerun the setup script, then restart the services this app started. If the repository has uncommitted changes, the branch has diverged, or a service not started by this app is running, it stops and tells you how to do it by hand.") }}</span>
-                <button class="s-btn" @click="updateServices" :disabled="svcUpdating">{{ svcUpdating ? t('更新中…', 'Updating…') : t('更新服务', 'Update services') }}</button>
+            </section>
+          </template>
+
+          <!-- ── 输入 ── -->
+          <template v-else-if="tab === 'input'">
+            <section class="grp">
+              <h3 class="grp-title">{{ t('麦克风', 'Microphone') }}</h3>
+              <div class="card">
+                <div class="set-row">
+                  <select class="s-select" v-model="selectedDevice" @change="onDeviceChange" :aria-label="t('麦克风', 'Microphone')">
+                    <option :value="null">{{ t('默认设备', 'Default device') }}</option>
+                    <option v-for="d in audioDevices" :key="d.name" :value="d.name">
+                      {{ d.default ? t(`${d.name}（系统默认）`, `${d.name} (system default)`) : d.name }}
+                    </option>
+                  </select>
+                  <button class="icon-btn" @click="refreshDevices" :title="t('刷新设备列表', 'Refresh devices')" :aria-label="t('刷新设备列表', 'Refresh devices')">
+                    <Icon name="refresh" :size="15" />
+                  </button>
+                </div>
               </div>
-              <!-- 换分支(给帮忙测试的人):把本机仓库切到远端的另一个分支,比如还没合并的
-                   开发分支。平时收着,不在 main 上时上面那行黄字会一直提醒。 -->
-              <div v-if="onDevBranch" class="s-row" style="margin-top:6px">
-                <span class="s-tip srv-problem" style="margin:0;flex:1">⚠ {{ t(`服务代码在开发分支 ${codeStatus?.branch} 上,不是正式版:可能不稳定,「更新服务」也会跟着这个分支走。`, `The service code is on the development branch ${codeStatus?.branch}, not a release: it may be unstable, and Update services follows this branch.`) }}</span>
-                <button class="s-btn" @click="switchBranch(mainBranchName)" :disabled="svcUpdating">{{ t(`切回 ${mainBranchName}`, `Back to ${mainBranchName}`) }}</button>
+            </section>
+
+            <section class="grp">
+              <h3 class="grp-title">{{ t('快捷键', 'Hotkey') }}</h3>
+              <div class="card">
+                <div class="set-row">
+                  <!-- 显示成人能读的形式(macOS 上 ⌃⌥⇧,其它平台 Ctrl+Alt),配置里存的串不变;
+                       悬停能看到原串,排查问题时对得上 config.json。 -->
+                  <input class="s-input hotkey-field" :value="hotkeyFieldText" readonly :aria-label="t('快捷键', 'Hotkey')"
+                    :placeholder="hotkeyRecording ? t('请按下快捷键…', 'Press a hotkey…') : formatHotkey(defaultHotkey)"
+                    :title="hotkeyStr" :class="{ recording: hotkeyRecording }" @click="startHotkeyRecording" />
+                  <button class="s-btn" @click="startHotkeyRecording">{{ hotkeyRecording ? t('取消', 'Cancel') : t('录制', 'Record') }}</button>
+                  <button class="s-btn" :class="{ primary: hotkeyChanged }" @click="applyHotkey" :disabled="!hotkeyChanged">{{ t('应用', 'Apply') }}</button>
+                </div>
+                <div v-if="hotkeyRecording" class="card-note">
+                  {{ t(`请按下快捷键组合…支持 ${IS_MAC ? '⌃ ⌥ ⇧ ⌘' : 'Ctrl / Alt / Shift / Win'} 加字母、数字、空格、回车、Tab、Esc、${IS_LINUX ? 'F1–F12' : 'F1–F20'} 等。`,
+                    `Press a key combination… ${IS_MAC ? '⌃ ⌥ ⇧ ⌘' : 'Ctrl / Alt / Shift / Win'} plus a letter, digit, Space, Enter, Tab, Esc, ${IS_LINUX ? 'F1–F12' : 'F1–F20'} and so on.`) }}
+                </div>
+                <div v-if="hotkeyMsg" :class="['card-note', hotkeyMsgErr ? 'err' : 'warn']">{{ hotkeyMsg }}</div>
+                <!-- Fn 在网页里按不出 keydown,录不下来,只能直接选。 -->
+                <SettingRow v-if="IS_MAC" :label="t('用 Fn(🌐)键', 'Use the Fn (🌐) key')"
+                  :help="t('需要在「系统设置 → 键盘」把「按下 🌐 键时」设为「不执行任何操作」', 'In System Settings → Keyboard, set “Press 🌐 key to” to “Do Nothing”')">
+                  <button class="s-btn" @click="useFnHotkey">{{ t('选用', 'Use it') }}</button>
+                </SettingRow>
+                <SettingRow :label="t('区分左右修饰键', 'Distinguish left/right modifiers')" label-for="set-sides"
+                  :help="t('关掉之后,录下来的 left_ctrl 左右两个 Ctrl 都能触发。不写左右的写法(如 ctrl+alt)本来就两边都认,不受这个开关影响。', 'When off, a recorded left_ctrl is triggered by either Ctrl. Forms without a side (like ctrl+alt) always match both sides and aren\'t affected by this switch.')">
+                  <ToggleSwitch id="set-sides" v-model="distinguishSides" @change="toggleDistinguishSides" />
+                </SettingRow>
+                <SettingRow :label="t('录音方式', 'Recording mode')" label-for="set-rec-mode"
+                  :help="t('录音中按 Esc 可放弃这一段(不识别)。', 'Press Esc while recording to discard it (nothing is transcribed).')">
+                  <select id="set-rec-mode" class="s-select compact" v-model="hotkeyToggle" @change="onHotkeyToggleChange">
+                    <option :value="false">{{ t('按住说话,松开结束', 'Hold to talk, release to stop') }}</option>
+                    <option :value="true">{{ t('按一下开始,再按一下结束', 'Press to start, press again to stop') }}</option>
+                  </select>
+                </SettingRow>
               </div>
-              <details class="branch-box" @toggle="onBranchBoxToggle">
-                <summary class="s-tip">{{ t('参与测试:切换服务代码的分支', 'Help test: switch the service code to another branch') }}</summary>
-                <div class="s-tip">{{ t('想试还没发布的改动时用:把本机仓库切到开发分支,自动重建环境、重启服务。只换服务端代码,客户端还是现在这个版本;开发分支可能不稳定,随时可以切回来。仓库里有未提交的改动时不会切。', "For trying changes that aren't released yet: switches the local repository to a development branch, rebuilds the environment and restarts the services. Only the service code changes, not this app; development branches can be unstable, and you can switch back at any time. Nothing is switched while the repository has uncommitted changes.") }}</div>
-                <div class="s-row" style="margin-top:4px">
-                  <select class="s-select" style="flex:1" v-model="branchChoice" :disabled="svcUpdating || branchesLoading || !branchList?.branches.length">
+            </section>
+
+            <section class="grp">
+              <h3 class="grp-title">{{ t('输出', 'Output') }}</h3>
+              <div class="card">
+                <SettingRow :label="t('自动输入到窗口', 'Auto-insert into window')" label-for="set-auto-input">
+                  <ToggleSwitch id="set-auto-input" v-model="autoInputEnabled" @change="onAutoInputToggle" />
+                </SettingRow>
+                <SettingRow v-if="autoInputEnabled" :label="t('输入方式', 'Insert method')" label-for="set-input-method" :help="inputMethodHelp">
+                  <select id="set-input-method" class="s-select compact" v-model="inputMethod" @change="onInputMethodChange">
+                    <option value="paste">{{ t('粘贴(推荐)', 'Paste (recommended)') }}</option>
+                    <option value="type">{{ t('模拟打字', 'Simulate typing') }}</option>
+                    <option value="copy">{{ t('只复制到剪贴板', 'Copy to clipboard only') }}</option>
+                  </select>
+                </SettingRow>
+                <!-- 这一条有副作用(聊天软件里等于按了发送),不能藏进「?」。 -->
+                <div v-if="autoInputEnabled && inputMethod === 'type'" class="card-note warn">⚠ {{ t('文本里的换行会变成回车,在聊天软件里等于直接发送。', 'Line breaks become Enter, which sends the message in chat apps.') }}</div>
+              </div>
+            </section>
+          </template>
+
+          <!-- ── 识别 ── -->
+          <template v-else-if="tab === 'recog'">
+            <section class="grp">
+              <h3 class="grp-title">{{ t('语音识别', 'Speech recognition') }}</h3>
+              <div class="card">
+                <!-- 默认模型是服务端按这台机器的硬件挑的(识别和后处理是配成一套的,免得抢显存)。
+                     说出来,用户才知道「推荐」那一项是怎么来的、自己换大换小会碰到什么。 -->
+                <SettingRow stack :label="t('STT 模型', 'STT model')" label-for="set-stt-model" :help="hardwarePlanNote || undefined">
+                  <!-- 以前只显示内部名(qwen_asr_mlx_native_small),本机跑不了的模型也照样能选。 -->
+                  <select id="set-stt-model" class="s-select" v-model="sttModel" @change="switchStt">
+                    <option v-for="m in sortedSttModels" :key="m.name" :value="m.name"
+                      :disabled="!m.available && !m.is_loaded" :title="m.name">
+                      {{ sttModelLabel(m) }}
+                    </option>
+                  </select>
+                </SettingRow>
+                <div v-if="sttLoading" class="card-note loading">{{ sttSwitchNote || t('切换中...', 'Switching...') }}</div>
+                <!-- 识别语言:配置里一直有 audio.language,每次转写也会发给服务端。 -->
+                <SettingRow :label="t('识别语言', 'Speech language')" label-for="set-lang"
+                  :help="t('明确只说一种语言时指定它,能少一些误判;中英混说选「自动」。粤语需要 Qwen3-ASR 或 Whisper large-v3 系列,较小的 Whisper 模型会按中文识别。', 'If you only speak one language, pick it to cut down on misrecognition; for mixed Chinese and English choose Auto. Cantonese needs Qwen3-ASR or a Whisper large-v3 model; smaller Whisper models transcribe it as Mandarin.')">
+                  <select id="set-lang" class="s-select compact" v-model="language" @change="onLanguageChange">
+                    <option v-for="o in languageOptions" :key="o.code" :value="o.code">{{ o.label }}</option>
+                  </select>
+                </SettingRow>
+              </div>
+            </section>
+
+            <section class="grp">
+              <h3 class="grp-title">{{ t('LLM 后处理', 'LLM post-processing') }}</h3>
+              <div class="card">
+                <!-- 本地管理模式下这个开关不只是个标志位:LLM 服务跟着它起停。
+                     加载模型要几秒,开关这几秒是锁着的——旁边的字会变黄,说清楚在等什么。 -->
+                <SettingRow :class="{ 'llm-busy': llmToggling }" :label="llmSupported ? llmToggleText : t('不可用', 'Unavailable')" label-for="set-llm"
+                  :help="llmSupported && serverMode === 'local' ? t('LLM 服务跟着这个开关走：打开时启动（加载模型要几秒），关闭时停止，不用一直占着内存。只停本应用启动的那个；你自己在终端里跑的服务会保留。', 'The LLM service follows this switch: turning it on starts the service (loading the model takes a few seconds), turning it off stops it so it doesn\'t sit in memory. Only the one this app started is stopped; a service you run in your own terminal is left alone.') : undefined">
+                  <ToggleSwitch id="set-llm" v-model="llmEnabled" @change="toggleLlm" :disabled="llmToggling || !llmSupported" />
+                </SettingRow>
+                <!-- 跑不了 LLM 后处理的机器(非 Apple 平台又没装 llama.cpp)把开关置灰,并照搬服务端给的原因(里面有安装命令)。 -->
+                <div v-if="!llmSupported" class="card-note">{{ llmUnsupportedReason || t('这台机器不支持 LLM 后处理', "This machine doesn't support LLM post-processing") }}</div>
+                <!-- 仓库没配好时这一块自己不显示(那种情况先去「服务」页把环境建起来)。 -->
+                <LocalSetup v-if="!llmSupported && serverMode === 'local' && connected" :repo-path="repoPath" :env-broken="false" llm-missing @done="onLocalSetupDone" />
+                <!-- 默认的 LLM 要下 3–7 GB:进度一直摆在这里,直到加载完。 -->
+                <div v-if="llmLoadingNote" class="card-note loading">{{ llmLoadingNote }}</div>
+                <!-- 模型没放在显卡上:默认模型在 CPU 上一句话要等好几秒,得说出来。 -->
+                <div v-else-if="llmEnabled && llmSlowNote" class="card-note warn">⚠ {{ llmSlowNote }}</div>
+                <template v-if="llmEnabled">
+                  <SettingRow v-if="llmModels.length" stack :label="t('LLM 模型', 'LLM model')" label-for="set-llm-model">
+                    <select id="set-llm-model" class="s-select" v-model="llmModel" @change="switchLlm">
+                      <option v-for="m in llmModels" :key="m.name" :value="m.name">{{ llmModelLabel(m) }}</option>
+                    </select>
+                  </SettingRow>
+                  <!-- 拿不到列表基本只有一个原因:LLM 服务还没起来(或刚起来还在加载)。 -->
+                  <div v-else class="card-note ask">
+                    <span class="grow">{{ t('取不到 LLM 模型列表——LLM 服务可能还没就绪。', "Couldn't get the LLM model list — the LLM service may not be ready yet.") }}</span>
+                    <button class="s-btn" @click="loadLlmModels" :disabled="llmModelsLoading">{{ llmModelsLoading ? '...' : t('重试', 'Retry') }}</button>
+                  </div>
+                </template>
+              </div>
+            </section>
+
+            <section v-if="llmEnabled" class="grp">
+              <h3 class="grp-title">
+                {{ t('提示词', 'Prompt') }}
+                <span v-if="promptDirty" class="dirty">● {{ t('未保存', 'Unsaved') }}</span>
+              </h3>
+              <div class="card">
+                <textarea class="s-textarea" v-model="promptText" rows="4" :aria-label="t('提示词', 'Prompt')"
+                  :placeholder="t('LLM 后处理提示词...', 'LLM post-processing prompt...')" />
+                <div class="btn-row">
+                  <button class="s-btn" :class="{ primary: promptDirty }" @click="savePrompt" :disabled="promptLoading || !promptLoaded">{{ t('保存', 'Save') }}</button>
+                  <button class="s-btn" @click="loadPrompt" :disabled="promptLoading">{{ t('重新读取', 'Reload') }}</button>
+                  <button class="s-btn" @click="resetPrompt" :disabled="promptLoading">{{ t('恢复默认', 'Reset to default') }}</button>
+                  <select class="s-select compact" v-model="promptPreset" @change="applyPromptPreset" :aria-label="t('套用预设', 'Apply preset')">
+                    <option value="">{{ t('套用预设…', 'Apply preset…') }}</option>
+                    <option v-for="p in PROMPT_PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
+                  </select>
+                </div>
+                <div v-if="promptError" class="card-note err dismissable">
+                  <span class="grow">{{ promptError }}</span>
+                  <button class="note-x" :aria-label="t('关闭', 'Dismiss')" @click="promptError = ''">✕</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- 个人词库(F13):人名、产品名总被认错。不依赖 LLM 后处理,关着也生效。 -->
+            <section class="grp">
+              <h3 class="grp-title">{{ t('个人词库', 'Personal vocabulary') }}</h3>
+              <div class="card">
+                <textarea class="s-textarea" v-model="vocabText" rows="4" :disabled="!connected" :aria-label="t('个人词库', 'Personal vocabulary')"
+                  :placeholder="t('一行一条:\n石枫            (热词:同音字优先写成它)\n陶睿 => Tauri    (替换:识别成左边就改成右边)', 'One entry per line:\nKubernetes        (hotword: preferred when it sounds alike)\ntaury => Tauri    (replacement: left becomes right)')" />
+                <div class="btn-row">
+                  <button class="s-btn" @click="saveVocabulary" :disabled="vocabBusy || !connected">{{ t('保存', 'Save') }}</button>
+                  <span class="btn-row-note">{{ vocabSummary }}</span>
+                </div>
+              </div>
+            </section>
+          </template>
+
+          <!-- ── 服务 ── -->
+          <template v-else-if="tab === 'service'">
+            <section class="grp">
+              <h3 class="grp-title">
+                <span class="grow">
+                  {{ t('服务器', 'Server') }}
+                  <HelpTip :text="serverMode === 'local'
+                    ? t('端口上已经有服务就直接连接，不会重复启动。你自己在终端里跑的服务，只要工作目录就是本应用配置的仓库，会标成「外部（本项目）」，照样可以从这里停止和重启；认不出来源的进程标成「外部（未识别）」，本应用只连接、绝不停它。', 'If a service is already on the port, the app connects to it instead of starting another. A service you run in your own terminal is marked “External (this project)” when its working directory is the configured repo, and can still be stopped and restarted from here. A process of unknown origin is marked “External (unknown)”: the app only connects to it and never stops it.')
+                    : t('只连接，不管理进程。服务需要在对端自行启动。主机可填裸主机名，也可填完整 URL。', 'Connects only; does not manage processes. Start the service on the other machine yourself. Host can be a bare hostname or a full URL.')" />
+                </span>
+                <button class="icon-btn" @click="refreshServers" :disabled="serversLoading" :title="t('刷新', 'Refresh')" :aria-label="t('刷新', 'Refresh')">
+                  <Icon name="refresh" :size="14" />
+                </button>
+              </h3>
+              <div class="card">
+                <!-- 本地管理 / 远程连接 -->
+                <div class="s-row mode-switch">
+                  <button :class="['s-btn', 'mode-btn', { active: serverMode === 'local' }]"
+                    @click="switchMode('local')" :disabled="modeBusy">{{ t('本地管理', 'Run locally') }}</button>
+                  <button :class="['s-btn', 'mode-btn', { active: serverMode === 'remote' }]"
+                    @click="switchMode('remote')" :disabled="modeBusy">{{ t('远程连接', 'Remote server') }}</button>
+                </div>
+
+                <!-- 远程:只连接，不管理进程 -->
+                <template v-if="serverMode === 'remote'">
+                  <SettingRow stack :label="t('地址', 'Address')" label-for="set-remote-host">
+                    <div class="s-row">
+                      <input id="set-remote-host" class="s-input" v-model="serverHost" :placeholder="t('localhost 或 http://1.2.3.4:6544', 'localhost or http://1.2.3.4:6544')"
+                        @keyup.enter="updateServer" @change="onServerSettingChange" />
+                      <input class="s-input s-port" v-model.number="serverPort" type="number" min="1" max="65535" :aria-label="t('端口', 'Port')"
+                        @keyup.enter="updateServer" @change="onServerSettingChange" />
+                      <button class="s-btn primary" @click="updateServer" :disabled="connecting">{{ connecting ? '...' : t('连接', 'Connect') }}</button>
+                    </div>
+                  </SettingRow>
+                  <!-- 服务端设了 VIF_API_TOKEN 时才需要(F20)。空着 = 不带令牌。 -->
+                  <SettingRow stack :label="t('访问令牌', 'Access token')" label-for="set-remote-token"
+                    :help="t('服务端设了 VIF_API_TOKEN 才需要;空着就是不带令牌。', 'Only needed if the server sets VIF_API_TOKEN; leave it empty to send none.')">
+                    <input id="set-remote-token" class="s-input" v-model="serverToken" type="password" autocomplete="off"
+                      :placeholder="t('没有就空着', 'Leave empty if none')" @keyup.enter="updateServer" />
+                  </SettingRow>
+                </template>
+
+                <!-- 本地：两个服务的状态与启停 -->
+                <template v-else>
+                  <div v-for="row in serverRows" :key="row.kind" class="perm-row">
+                    <div class="perm-info">
+                      <div class="perm-head">
+                        <span class="s-label">{{ row.label }}</span>
+                        <span :class="['perm-state', row.chipClass]">{{ row.chipText }}</span>
+                        <span v-if="row.ownerText" :class="['perm-state', row.ownerClass]">{{ row.ownerText }}</span>
+                      </div>
+                      <div class="s-tip" style="margin-top:2px">{{ row.desc }}</div>
+                    </div>
+                    <div class="perm-actions">
+                      <button v-if="!row.isUp" class="s-btn" @click="startSrv(row.kind)" :disabled="srvBusy === row.kind">
+                        {{ srvBusy === row.kind ? '...' : t('启动', 'Start') }}
+                      </button>
+                      <button v-else class="s-btn" @click="stopSrv(row.kind)"
+                        :disabled="srvBusy === row.kind || !row.canStop" :title="row.stopHint">
+                        {{ srvBusy === row.kind ? '...' : t('停止', 'Stop') }}
+                      </button>
+                      <button class="s-btn" @click="restartSrv(row.kind)" :disabled="srvBusy === row.kind || !row.canRestart">
+                        {{ t('重启', 'Restart') }}
+                      </button>
+                    </div>
+                  </div>
+                  <SettingRow :label="t('随应用启动', 'Start with app')" label-for="set-local-autostart">
+                    <ToggleSwitch id="set-local-autostart" v-model="localAutoStart" @change="saveLocal" />
+                  </SettingRow>
+                  <!-- 子进程输出在「日志」里按来源分开看。 -->
+                  <SettingRow :label="t('服务日志', 'Service logs')"
+                    :help="t('服务起不来时，输出在「日志」里按 STT / LLM 分开看。', 'If a service will not start, see its output under Logs (STT and LLM separately).')">
+                    <button class="s-btn" @click="openLog('stt')">STT</button>
+                    <button class="s-btn" @click="openLog('llm')">LLM</button>
+                  </SettingRow>
+                  <div v-if="pathProblem" class="card-note warn">⚠ {{ pathProblem }}</div>
+                </template>
+              </div>
+            </section>
+
+            <!-- 环境体检(F2):上面只查了「解释器文件在不在」。版本不对、依赖没装全、
+                 torch 缺失这些,以前要等服务起不来、翻日志才知道。全绿时只剩一行结论。 -->
+            <section v-if="serverMode === 'local'" class="grp">
+              <h3 class="grp-title">{{ t('Python 环境', 'Python environment') }}</h3>
+              <div class="card">
+                <SettingRow :label="t('环境体检', 'Environment check')"
+                  :help="t('服务起不来、或刚建完环境时，先体检一下 Python 环境。', 'If a service will not start, or you just set up the environment, check the Python environment first.')">
+                  <span v-if="envSummary" :class="['perm-state', envSummary.cls]">{{ envSummary.text }}</span>
+                  <button class="s-btn" @click="runEnvCheck" :disabled="envChecking">{{ envReport ? t('再查一次', 'Check again') : t('体检', 'Check') }}</button>
+                </SettingRow>
+                <div v-if="envError" class="card-note err dismissable">
+                  <span class="grow">{{ envError }}</span>
+                  <button class="note-x" :aria-label="t('关闭', 'Dismiss')" @click="envError = ''">✕</button>
+                </div>
+                <template v-if="envReport">
+                  <div v-for="it in envFlaggedItems" :key="it.id" class="env-item">
+                    <div class="perm-head">
+                      <span class="s-label">{{ it.label }}</span>
+                      <span :class="['perm-state', ENV_CHIP[it.status].cls]">{{ ENV_CHIP[it.status].text }}</span>
+                    </div>
+                    <div class="s-tip env-detail">{{ it.detail }}</div>
+                    <div v-if="it.fix" class="s-tip srv-problem">→ {{ it.fix }}</div>
+                  </div>
+                  <!-- 命令照样给出来:想在自己的终端里跑、看着它跑的人可以复制;
+                       不想碰终端的用下面的「一键建环境」(LocalSetup)。 -->
+                  <template v-if="!envReport.ok">
+                    <div class="card-note">{{ t('用下面的按钮重建环境，或者在终端里运行这条命令，然后再体检一次：', 'Rebuild the environment with the button below, or run this command in a terminal, then check again:') }}</div>
+                    <div class="s-row">
+                      <code class="env-cmd">{{ envReport.setup_command }}</code>
+                      <button class="s-btn" @click="copyEnvCommand">{{ t('复制命令', 'Copy command') }}</button>
+                    </div>
+                  </template>
+                  <details class="more">
+                    <summary>{{ t(`全部检查项(${envReport.items.length})`, `All checks (${envReport.items.length})`) }}</summary>
+                    <div v-for="it in envReport.items" :key="it.id" class="env-item">
+                      <div class="perm-head">
+                        <span class="s-label">{{ it.label }}</span>
+                        <span :class="['perm-state', ENV_CHIP[it.status].cls]">{{ ENV_CHIP[it.status].text }}</span>
+                      </div>
+                      <div class="s-tip env-detail">{{ it.detail }}</div>
+                    </div>
+                  </details>
+                </template>
+                <!-- 没有仓库 / 没有 .venv / 体检没过时,可以直接在这里一键装好(见 LocalSetup.vue)。 -->
+                <LocalSetup :repo-path="repoPath" :env-broken="!!envReport && !envReport.ok" @done="onLocalSetupDone" />
+              </div>
+            </section>
+
+            <!-- 高级:平时用不着改,收起来;路径有问题时自动展开。Rust 文案里的「设置 → 服务 → 高级」指这里。 -->
+            <section v-if="serverMode === 'local'" class="grp">
+              <details class="card fold" :open="!!pathProblem">
+                <summary class="fold-sum">{{ t('高级:路径、端口、下载源', 'Advanced: paths, ports, download source') }}</summary>
+                <!-- 应用装在 /Applications，仓库在别处，只能配置 -->
+                <SettingRow stack :label="t('仓库路径', 'Repository path')" label-for="set-repo">
+                  <div class="s-row">
+                    <input id="set-repo" class="s-input" v-model="repoPath" :placeholder="t('含 services/stt_server.py 的目录', 'Folder containing services/stt_server.py')" @change="saveLocal" />
+                    <button class="s-btn" @click="detectPaths" :disabled="detecting">{{ detecting ? '...' : t('自动探测', 'Detect') }}</button>
+                  </div>
+                </SettingRow>
+                <SettingRow stack :label="t('Python 解释器', 'Python interpreter')" label-for="set-python">
+                  <input id="set-python" class="s-input" v-model="pythonPath" :placeholder="t('如 .venv/bin/python', 'e.g. .venv/bin/python')" @change="saveLocal" />
+                </SettingRow>
+                <SettingRow :label="t('端口(STT / LLM)', 'Ports (STT / LLM)')">
+                  <input class="s-input s-port" v-model.number="sttPort" type="number" min="1024" max="65535"
+                    :title="t('STT 端口', 'STT port')" :aria-label="t('STT 端口', 'STT port')" @change="saveLocal" />
+                  <input class="s-input s-port" v-model.number="llmPort" type="number" min="1024" max="65535"
+                    :title="t('LLM 端口', 'LLM port')" :aria-label="t('LLM 端口', 'LLM port')" @change="saveLocal" />
+                </SettingRow>
+                <!-- huggingface.co 在大陆常常连不上,首次下载模型会一直卡在「正在加载」。 -->
+                <SettingRow :label="t('模型下载源', 'Model download source')" label-for="set-hf"
+                  :help="t('huggingface.co 在国内常常连不上,首次下载模型会一直卡在「正在加载」,这时换成国内镜像。只在国内网络下选它:境外访问这个镜像会被转回 huggingface.co,反而下载失败。', 'huggingface.co is often unreachable from mainland China, so the first model download hangs at “Loading”; switch to the mirror then. Only pick it on a network inside mainland China: from elsewhere the mirror redirects back to huggingface.co and downloads fail.')">
+                  <select id="set-hf" class="s-select compact" v-model="hfEndpoint" @change="onHfEndpointChange">
+                    <option value="">{{ t('HuggingFace 官方', 'HuggingFace (official)') }}</option>
+                    <option value="https://hf-mirror.com">{{ t('hf-mirror.com(国内镜像)', 'hf-mirror.com (mirror in China)') }}</option>
+                  </select>
+                </SettingRow>
+              </details>
+            </section>
+          </template>
+
+          <!-- ── 手机(只在本地管理模式下) ── -->
+          <template v-else-if="tab === 'phone'">
+            <!-- 手机直连(局域网):不用在终端里设环境变量、手动生成令牌。 -->
+            <section class="grp">
+              <h3 class="grp-title">{{ t('局域网直连', 'Same-network access') }}</h3>
+              <div class="card">
+                <SettingRow :label="t('允许手机通过局域网连接', 'Allow phones on my network to connect')" label-for="set-lan"
+                  :help="t('打开后,STT 服务会监听局域网,并要求访问令牌(自动生成)。改动会重启本应用启动的服务。只有同一个网络里、知道令牌的设备才能用;不要把这个端口映射到公网。', 'When on, the STT service listens on your network and requires an access token (generated for you). Changing it restarts the services this app started. Only devices on the same network that know the token can use it; don\'t forward this port to the internet.')">
+                  <ToggleSwitch id="set-lan" :model-value="lanShare?.enabled ?? false" :disabled="lanBusy || !lanShare" @change="toggleLanShare" />
+                </SettingRow>
+                <template v-if="lanShare?.enabled">
+                  <div class="kv-row">
+                    <span class="kv-key">{{ t('地址', 'Address') }}</span>
+                    <code v-if="lanShare.address" class="lan-value" :title="lanShare.address">{{ lanShare.address }}</code>
+                    <span v-else class="s-tip srv-problem grow">{{ t('没找到这台电脑的局域网地址,请自己查(Windows 用 ipconfig),地址形如 http://<局域网 IP>:', "Couldn't find this computer's network address; look it up yourself (ipconfig on Windows). It looks like http://<LAN IP>:") }}{{ lanShare.port }}</span>
+                    <button v-if="lanShare.address" class="s-btn" @click="copyText(lanShare.address, t('地址已复制', 'Address copied'))">{{ t('复制', 'Copy') }}</button>
+                  </div>
+                  <div class="kv-row">
+                    <span class="kv-key">{{ t('令牌', 'Token') }}</span>
+                    <code class="lan-value" :title="lanShare.token ?? ''">{{ lanShare.token }}</code>
+                    <button class="s-btn" @click="copyText(lanShare.token ?? '', t('令牌已复制', 'Token copied'))">{{ t('复制', 'Copy') }}</button>
+                  </div>
+                  <div class="btn-row">
+                    <button class="s-btn primary" @click="copyText(lanPhoneText, t('已复制,发到手机上', 'Copied — send it to your phone'))">{{ t('复制手机要填的信息', 'Copy what the phone needs') }}</button>
+                    <button class="s-btn" @click="regenerateLanToken" :disabled="lanBusy">{{ t('重新生成令牌', 'New token') }}</button>
+                  </div>
+                  <div class="card-note">{{ t('手机上的「语音输入」里:服务地址填上面的地址,访问令牌填上面的令牌,点「保存并测试连接」。手机要和这台电脑在同一个 Wi-Fi。', "In the phone's Voice Input app: enter the address and token above and tap Save & test connection. The phone must be on the same Wi-Fi as this computer.") }}</div>
+                  <details v-if="lanShare.firewall_command" class="more">
+                    <summary>{{ t('手机连不上?(Windows 防火墙)', "Phone can't connect? (Windows Firewall)") }}</summary>
+                    <div class="s-tip">{{ t('Windows 第一次会弹出防火墙提示,选「专用网络」并允许。没弹、或手机还是连不上时,用管理员 PowerShell 执行:', 'Windows shows a firewall prompt the first time: choose Private networks and allow. If it does not, or the phone still cannot connect, run this in an administrator PowerShell:') }}</div>
+                    <div class="s-row" style="margin-top:4px">
+                      <code class="pair-cmd grow">{{ lanShare.firewall_command }}</code>
+                      <button class="s-btn" @click="copyText(lanShare.firewall_command ?? '', t('命令已复制', 'Command copied'))">{{ t('复制', 'Copy') }}</button>
+                    </div>
+                  </details>
+                </template>
+                <div v-if="lanNote" class="card-note warn dismissable">
+                  <span class="grow">{{ lanNote }}</span>
+                  <button class="note-x" :aria-label="t('关闭', 'Dismiss')" @click="lanNote = ''">✕</button>
+                </div>
+                <div v-if="lanError" class="card-note err dismissable">
+                  <span class="grow">{{ lanError }}</span>
+                  <button class="note-x" :aria-label="t('关闭', 'Dismiss')" @click="lanError = ''">✕</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- 手机配对:手机上的「语音输入」扫码就把服务地址填好。 -->
+            <section class="grp">
+              <h3 class="grp-title">{{ t('配对手机(Tailscale)', 'Pair a phone (Tailscale)') }}</h3>
+              <div class="card">
+                <SettingRow :label="t('扫码填好服务地址', 'Scan to fill in the address')"
+                  :help="t('手机上的「语音输入」App 扫一下二维码,就自动填好这台电脑的服务地址,不用手打。走 Tailscale,只有你 tailnet 里的设备能连。', 'Scan a QR code with the Voice Input app on your phone to fill in this computer\'s service address, no typing. Goes through Tailscale; only devices in your tailnet can connect.')">
+                  <button class="s-btn" @click="loadPairing" :disabled="pairingBusy">{{ pairingBusy ? '...' : (pairing?.status === 'ready' ? t('刷新', 'Refresh') : t('显示二维码', 'Show QR code')) }}</button>
+                </SettingRow>
+                <template v-if="pairing">
+                  <template v-if="pairing.status === 'ready'">
+                    <div v-if="pairing.qr_svg" class="pair-qr" v-html="pairing.qr_svg"></div>
+                    <div class="s-tip pair-steps">{{ t('用手机相机扫上面的二维码,选「在 语音输入 中打开」,再点「使用」。', 'Scan the code with your phone camera, choose "Open in Voice Input", then tap Use.') }}</div>
+                    <div class="s-row" style="margin-top:4px">
+                      <span class="s-tip pair-address grow" style="margin:0" :title="pairing.address ?? ''">{{ pairing.address }}</span>
+                      <button class="s-btn" @click="copyPairingLink">{{ t('复制链接', 'Copy link') }}</button>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <div class="card-note warn">{{ pairing.message }}</div>
+                    <div v-if="pairing.status === 'needs_serve' && pairing.command" class="s-row" style="margin-top:4px">
+                      <code class="pair-cmd grow">{{ pairing.command }}</code>
+                      <button class="s-btn" @click="enablePairing" :disabled="pairingBusy">{{ pairingBusy ? t('开启中…', 'Enabling…') : t('开启手机访问', 'Enable phone access') }}</button>
+                    </div>
+                  </template>
+                  <div v-if="pairing.status === 'ready' && pairing.message" class="card-note warn">{{ pairing.message }}</div>
+                </template>
+                <div v-if="pairingError" class="card-note err dismissable">
+                  <span class="grow">{{ pairingError }}</span>
+                  <button class="note-x" :aria-label="t('关闭', 'Dismiss')" @click="pairingError = ''">✕</button>
+                </div>
+              </div>
+            </section>
+          </template>
+
+          <!-- ── 权限(仅 macOS 显示,这一区也只在 macOS 下出现在导航里) ── -->
+          <template v-else-if="tab === 'perm'">
+            <section v-if="perms?.is_macos" class="grp">
+              <h3 class="grp-title">
+                <span class="grow">{{ t('系统权限', 'System permissions') }}</span>
+                <button class="icon-btn" @click="refreshPermissions" :disabled="permsLoading" :title="t('刷新', 'Refresh')" :aria-label="t('刷新', 'Refresh')">
+                  <Icon name="refresh" :size="14" />
+                </button>
+              </h3>
+              <div class="card">
+                <div v-for="row in permissionRows" :key="row.key" class="perm-row">
+                  <div class="perm-info">
+                    <div class="perm-head">
+                      <span class="s-label">{{ row.label }}</span>
+                      <span :class="['perm-state', permStateClass(row.status)]">{{ permStateText(row.status) }}</span>
+                    </div>
+                    <div class="s-tip" style="margin-top:2px">{{ row.desc }}</div>
+                  </div>
+                  <div class="perm-actions">
+                    <button v-if="row.canRequest" class="s-btn" @click="requestPerm(row.key)" :disabled="permBusy === row.key">
+                      {{ permBusy === row.key ? '...' : t('请求授权', 'Request') }}
+                    </button>
+                    <button class="s-btn" @click="openPermSettings(row.key)">{{ t('打开设置', 'Open Settings') }}</button>
+                  </div>
+                </div>
+                <details class="more">
+                  <summary>{{ t('授权了还是不行?', 'Granted but still not working?') }}</summary>
+                  <div class="s-tip">{{ t('已拒绝的权限系统不会再弹窗，需在「系统设置 → 隐私与安全性」中手动勾选；辅助功能改动后可能需要重启本应用。系统设置里开关明明开着、这里却显示「已拒绝」:多半是应用更新后签名身份变了,在那个列表里选中 Voice Input 点「−」删掉,再重新添加。', "Once a permission is denied, macOS won't ask again — turn it on in System Settings → Privacy & Security. After changing Accessibility you may need to restart this app. If the switch in System Settings is already on but this shows Denied, the app’s signature probably changed with an update: select Voice Input in that list, remove it with “−”, then add it again.") }}</div>
+                </details>
+              </div>
+            </section>
+          </template>
+
+          <!-- ── 更新:客户端和服务端放在一起 ── -->
+          <template v-else-if="tab === 'update'">
+            <!-- 版本号只有一个来源(gui/src-tauri/Cargo.toml)，构建 ID 每次构建都换，
+                 本地反复构建时全靠它认出手里跑的是哪个产物。 -->
+            <section class="grp">
+              <h3 class="grp-title">{{ t('客户端', 'App') }}</h3>
+              <div class="card">
+                <div class="ver-line">
+                  <span class="ver-main">v{{ build.version || updateInfo?.current_version || '—' }}</span>
+                  <span v-if="currentIsPrerelease" class="perm-state warn">{{ t('测试版', 'Beta') }}</span>
+                  <span v-if="updateInfo?.available" class="perm-state ok">{{ updateInfo.is_downgrade
+                    ? t(`可以切回正式版 ${updateInfo.latest_version}`, `Stable ${updateInfo.latest_version} available`)
+                    : t(`有新版本 ${updateInfo.latest_version}`, `${updateInfo.latest_version} available`) }}</span>
+                  <span v-else-if="updateCheckedAt" class="ver-sub">{{ t(`已是最新 · ${updateCheckedAt} 检查过`, `Up to date · checked ${updateCheckedAt}`) }}</span>
+                  <span class="grow"></span>
+                  <button class="s-btn" @click="doCheckUpdate(true)" :disabled="updateChecking || updateInstalling">
+                    {{ updateChecking ? t('检查中…', 'Checking…') : t('检查更新', 'Check for updates') }}
+                  </button>
+                </div>
+                <div v-if="updateInfo?.notice" class="card-note">{{ updateInfo.notice }}</div>
+                <template v-if="updateInfo?.available">
+                  <p v-if="updateInfo.body" class="update-body">{{ updateInfo.body }}</p>
+                  <div class="btn-row">
+                    <button class="s-btn primary" @click="doInstallUpdate" :disabled="updateInstalling">
+                      {{ updateInstalling ? t('下载中…', 'Downloading…')
+                        : updateInfo.is_downgrade ? t(`切回正式版 ${updateInfo.latest_version}`, `Back to stable ${updateInfo.latest_version}`)
+                        : t(`下载并安装 ${updateInfo.latest_version}`, `Download and install ${updateInfo.latest_version}`) }}
+                    </button>
+                  </div>
+                </template>
+                <div v-if="updateProgress" class="card-note loading">{{ updateProgress }}</div>
+                <div v-if="updateError" class="card-note err dismissable">
+                  <span class="grow">{{ updateError }}</span>
+                  <button class="note-x" :aria-label="t('关闭', 'Dismiss')" @click="updateError = ''">✕</button>
+                </div>
+                <!-- 更新通道(给帮忙测试的人),和下面服务端的「参与测试:切换分支」对应。规则见 update.rs 的「更新通道」。
+                     换通道只存配置,onUpdateChannelChange 存完再按新通道查一次。 -->
+                <SettingRow :label="t('更新通道', 'Update channel')" label-for="set-update-channel"
+                  :help="t('测试版能先用上还没正式发布的改动，但可能不稳定；正式版发布时也会收到。换回「正式版」可以装回最新的正式版。', 'Beta builds get changes before they\'re released and may be unstable; you also get every stable release. Switch back to Stable to reinstall the latest stable release.')">
+                  <select id="set-update-channel" class="s-select compact" v-model="updateChannel" @change="onUpdateChannelChange"
+                    :disabled="updateChecking || updateInstalling || channelSaving">
+                    <option value="stable">{{ t('正式版', 'Stable') }}</option>
+                    <option value="beta">{{ t('测试版', 'Beta') }}</option>
+                  </select>
+                </SettingRow>
+                <!-- 用着测试版、通道却是正式:「检查更新」给的正式版版本号可能更旧,装上就是降级,得先说清楚。 -->
+                <div v-if="updateChannel === 'stable' && currentIsPrerelease" class="card-note warn">⚠ {{ t('现在用的是测试版。「检查更新」会提供最新的正式版，它的版本号可能比现在的旧，装上就回到正式版。', 'You are on a beta build. Check for updates offers the latest stable release, which may have a lower version number; installing it takes you back to stable.') }}</div>
+                <div class="build-line">
+                  <span class="mono grow" :title="build.build_id">{{ t('构建', 'Build') }} {{ buildShort }} · {{ build.built_at }}</span>
+                  <button class="link-btn" @click="copyBuildId">{{ t('复制构建 ID', 'Copy build ID') }}</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- 服务版本:应用内更新只换客户端,仓库里的服务可能还是旧的(见 service_update.rs)。
+                 本地模式下一直显示(能随时检查、随时更新);远程模式只在版本对不上时出现。 -->
+            <section v-if="showVersionSection" class="grp">
+              <h3 class="grp-title">{{ t('服务端', 'Services') }}</h3>
+              <div class="card">
+                <!-- 服务端有自己的版本号,每个改动都涨、都在 CHANGELOG-server.md 里记一节:
+                     落后时先说这次会从哪一版到哪一版、这几版换了什么,再列提交。 -->
+                <template v-if="serverMode === 'local'">
+                  <div class="ver-line">
+                    <span class="ver-sub grow">{{ codeStatusText }}</span>
+                    <button class="s-btn" @click="checkServiceCode(true)" :disabled="codeChecking || svcUpdating">{{ codeChecking ? t('检查中…', 'Checking…') : t('检查', 'Check') }}</button>
+                  </div>
+                  <div v-if="serverVersionChangeText" class="s-tip svc-version-change">{{ serverVersionChangeText }}</div>
+                  <div v-for="n in serverNotes" :key="n.version" class="s-tip svc-note">
+                    <div class="svc-note-head">v{{ n.version }} · {{ n.date }}</div>
+                    <div class="svc-note-body">{{ n.body }}</div>
+                  </div>
+                  <div v-if="codeStatus?.new_commits?.length" class="s-tip svc-commits">
+                    <div v-for="c in codeStatus.new_commits" :key="c">· {{ c }}</div>
+                    <div v-if="codeStatus.behind > codeStatus.new_commits.length">{{ t(`……共 ${codeStatus.behind} 个`, `…${codeStatus.behind} in total`) }}</div>
+                  </div>
+                </template>
+                <template v-if="versionReport?.services_older">
+                  <div class="card-note warn">
+                    <span class="grow">⚠ {{ t(`服务端是 ${olderServicesText},这个应用(v${clientVersion})需要服务端不低于 v${minServerVersion}。`, `The services are ${olderServicesText}; this app (v${clientVersion}) needs the server to be at least v${minServerVersion}.`) }}</span>
+                    <HelpTip v-if="serverMode === 'local'" :text="t('应用内更新只更新客户端;STT / LLM 服务跑的是本机仓库里的代码,要单独更新。不更新的话,新版客户端用到的功能会对着旧服务失效,新版要求的依赖(比如新默认 LLM 需要的 mlx-lm 0.31.2)也不会装上。', 'In-app updates only update the client; the STT / LLM services run the code in your local repository and must be updated separately. Otherwise features the new client relies on fail against the old services, and dependencies the new release needs (e.g. mlx-lm 0.31.2 for the new default LLM) are never installed.')" />
+                  </div>
+                  <div v-if="serverMode !== 'local'" class="card-note">{{ t('远程服务器上的服务端版本太低,这个客户端用到的部分功能可能用不了。请在那台机器的仓库里运行 git pull --ff-only 和 scripts/setup-env.sh(Windows 用 setup-env.ps1),再重启服务。', 'The server on the remote machine is older than this app needs, so some of its features may not work. On that machine, run git pull --ff-only and scripts/setup-env.sh (setup-env.ps1 on Windows) in the repository, then restart the services.') }}</div>
+                </template>
+                <template v-if="serverMode === 'local'">
+                  <SettingRow :label="t('一键更新服务', 'Update services')"
+                    :help="t('在仓库里 git pull --ff-only、重跑建环境脚本,再重启本应用启动的服务。仓库有未提交的改动、分支分叉,或者有不是本应用启动的服务在跑时,会停下来并告诉你怎么手动做。', 'Runs git pull --ff-only in the repository, reruns the setup script, then restarts the services this app started. If the repository has uncommitted changes, the branch has diverged, or a service not started by this app is running, it stops and tells you how to do it by hand.')">
+                    <button class="s-btn" :class="{ primary: (codeStatus?.behind ?? 0) > 0 || !!versionReport?.services_older }"
+                      @click="updateServices" :disabled="svcUpdating">{{ svcUpdating ? t('更新中…', 'Updating…') : t('更新服务', 'Update services') }}</button>
+                  </SettingRow>
+                  <!-- 不在 main 上时一直提醒,并给一个切回去的按钮。 -->
+                  <div v-if="onDevBranch" class="card-note warn ask">
+                    <span class="grow">⚠ {{ t(`服务代码在开发分支 ${codeStatus?.branch} 上,不是正式版:可能不稳定,「更新服务」也会跟着这个分支走。`, `The service code is on the development branch ${codeStatus?.branch}, not a release: it may be unstable, and Update services follows this branch.`) }}</span>
+                    <button class="s-btn" @click="switchBranch(mainBranchName)" :disabled="svcUpdating">{{ t(`切回 ${mainBranchName}`, `Back to ${mainBranchName}`) }}</button>
+                  </div>
+                  <div v-if="svcUpdating" class="card-note loading">{{ svcStageText }}</div>
+                  <div v-if="svcUpdating && svcUpdateLine" class="s-tip svc-line" :title="svcUpdateLine">{{ svcUpdateLine }}</div>
+                  <div v-if="svcUpdateResult" :class="['card-note', 'dismissable', svcUpdateResult.ok ? 'ok' : 'err']">
+                    <span class="grow svc-result">{{ svcUpdateResult.msg }}</span>
+                    <button class="note-x" :aria-label="t('关闭', 'Dismiss')" @click="clearSvcUpdateResult">✕</button>
+                  </div>
+                  <div v-if="svcUpdating || svcUpdateResult" class="btn-row">
+                    <button class="s-btn" @click="openLog('client')">{{ t('查看完整输出', 'View full output') }}</button>
+                    <button v-if="svcUpdateResult && !svcUpdateResult.ok" class="s-btn" @click="copySvcUpdateResult">{{ t('复制说明', 'Copy details') }}</button>
+                  </div>
+                </template>
+              </div>
+            </section>
+
+            <!-- 参与测试(给帮忙测试的人):把本机仓库切到远端的另一个分支,比如还没合并的开发分支。
+                 平时收着;第一次展开时才去远端读分支列表。 -->
+            <section v-if="serverMode === 'local'" class="grp">
+              <details class="card fold" @toggle="onBranchBoxToggle">
+                <summary class="fold-sum">{{ t('参与测试:切换服务代码的分支', 'Help test: switch the service code to another branch') }}</summary>
+                <div class="card-note">{{ t('想试还没发布的改动时用:把本机仓库切到开发分支,自动重建环境、重启服务。只换服务端代码,客户端还是现在这个版本;开发分支可能不稳定,随时可以切回来。仓库里有未提交的改动时不会切。', "For trying changes that aren't released yet: switches the local repository to a development branch, rebuilds the environment and restarts the services. Only the service code changes, not this app; development branches can be unstable, and you can switch back at any time. Nothing is switched while the repository has uncommitted changes.") }}</div>
+                <div class="s-row" style="margin-top:6px">
+                  <select class="s-select grow" v-model="branchChoice" :aria-label="t('分支', 'Branch')" :disabled="svcUpdating || branchesLoading || !branchList?.branches.length">
                     <option v-if="!branchList?.branches.length" value="">{{ branchesLoading ? t('读取中…', 'Loading…') : t('(还没读取分支列表)', '(branches not loaded yet)') }}</option>
                     <option v-for="b in branchList?.branches ?? []" :key="b" :value="b">{{ b }}{{ b === branchList?.current ? t('(当前)', ' (current)') : '' }}</option>
                   </select>
-                  <button class="s-btn" @click="loadBranches" :disabled="branchesLoading || svcUpdating">{{ branchesLoading ? '…' : t('读取分支列表', 'Load branches') }}</button>
+                  <button class="icon-btn" @click="loadBranches" :disabled="branchesLoading || svcUpdating" :title="t('重新读取分支列表', 'Reload branches')" :aria-label="t('重新读取分支列表', 'Reload branches')">
+                    <Icon name="refresh" :size="14" />
+                  </button>
                   <button class="s-btn" @click="switchBranch(branchChoice)" :disabled="svcUpdating || !branchChoice || branchChoice === branchList?.current">{{ t('切换', 'Switch') }}</button>
                 </div>
-                <div v-if="branchList?.error" class="s-tip s-err">{{ branchList.error }}</div>
+                <div v-if="branchList?.error" class="card-note err">{{ branchList.error }}</div>
               </details>
-              <div v-if="svcUpdating" class="s-tip srv-problem">{{ svcStageText }}</div>
-              <div v-if="svcUpdating && svcUpdateLine" class="s-tip svc-line" :title="svcUpdateLine">{{ svcUpdateLine }}</div>
-              <div v-if="svcUpdateResult" :class="['s-tip', 'svc-result', svcUpdateResult.ok ? 'svc-ok' : 's-err']">{{ svcUpdateResult.msg }}</div>
-              <div v-if="svcUpdating || svcUpdateResult" class="s-row" style="margin-top:4px">
-                <button class="s-btn" @click="openLog('client')">{{ t('查看完整输出', 'View full output') }}</button>
-                <button v-if="svcUpdateResult && !svcUpdateResult.ok" class="s-btn" @click="copySvcUpdateResult">{{ t('复制说明', 'Copy details') }}</button>
-              </div>
-            </template>
-          </div>
-          <!-- 服务器 -->
-          <div class="s-section">
-            <div class="s-title" style="display:flex;justify-content:space-between;align-items:center">
-              <span>{{ t('服务器', 'Server') }}</span>
-              <button class="s-btn" @click="refreshServers" :disabled="serversLoading">
-                {{ serversLoading ? '...' : t('刷新', 'Refresh') }}
-              </button>
-            </div>
-
-            <!-- 本地管理 / 远程连接 -->
-            <div class="s-row mode-switch">
-              <button :class="['s-btn', 'mode-btn', { active: serverMode === 'local' }]"
-                @click="switchMode('local')" :disabled="modeBusy">{{ t('本地管理', 'Run locally') }}</button>
-              <button :class="['s-btn', 'mode-btn', { active: serverMode === 'remote' }]"
-                @click="switchMode('remote')" :disabled="modeBusy">{{ t('远程连接', 'Remote server') }}</button>
-            </div>
-
-            <!-- 远程:只连接，不管理进程 -->
-            <template v-if="serverMode === 'remote'">
-              <div class="s-row" style="margin-top:8px">
-                <input class="s-input" v-model="serverHost" :placeholder="t('localhost 或 http://1.2.3.4:6544', 'localhost or http://1.2.3.4:6544')"
-                  @keyup.enter="updateServer" @change="onServerSettingChange" />
-                <input class="s-input s-port" v-model.number="serverPort" type="number" min="1" max="65535"
-                  @keyup.enter="updateServer" @change="onServerSettingChange" />
-                <button class="s-btn" @click="updateServer" :disabled="connecting">{{ connecting ? '...' : t('连接', 'Connect') }}</button>
-              </div>
-              <!-- 服务端设了 VIF_API_TOKEN 时才需要(F20)。空着 = 不带令牌。 -->
-              <div class="s-row" style="margin-top:4px">
-                <input class="s-input" v-model="serverToken" type="password" autocomplete="off"
-                  :placeholder="t('访问令牌(服务端设了 VIF_API_TOKEN 才需要)', 'Access token (only if the server sets VIF_API_TOKEN)')" @keyup.enter="updateServer" />
-              </div>
-              <div class="s-tip">{{ t('只连接，不管理进程。服务需要在对端自行启动。主机可填裸主机名，也可填完整 URL。', 'Connects only; does not manage processes. Start the service on the other machine yourself. Host can be a bare hostname or a full URL.') }}</div>
-            </template>
-
-            <!-- 本地：两个服务的状态与启停 -->
-            <template v-else>
-              <div v-for="row in serverRows" :key="row.kind" class="perm-row">
-                <div class="perm-info">
-                  <div class="perm-head">
-                    <span class="s-label">{{ row.label }}</span>
-                    <span :class="['perm-state', row.chipClass]">{{ row.chipText }}</span>
-                    <span v-if="row.ownerText" :class="['perm-state', row.ownerClass]">{{ row.ownerText }}</span>
-                  </div>
-                  <div class="s-tip" style="margin-top:2px">{{ row.desc }}</div>
-                </div>
-                <div class="perm-actions">
-                  <button v-if="!row.isUp" class="s-btn" @click="startSrv(row.kind)" :disabled="srvBusy === row.kind">
-                    {{ srvBusy === row.kind ? '...' : t('启动', 'Start') }}
-                  </button>
-                  <button v-else class="s-btn" @click="stopSrv(row.kind)"
-                    :disabled="srvBusy === row.kind || !row.canStop"
-                    :title="row.stopHint">
-                    {{ srvBusy === row.kind ? '...' : t('停止', 'Stop') }}
-                  </button>
-                  <button class="s-btn" @click="restartSrv(row.kind)" :disabled="srvBusy === row.kind || !row.canRestart">
-                    {{ t('重启', 'Restart') }}
-                  </button>
-                </div>
-              </div>
-
-              <!-- 路径（应用装在 /Applications，仓库在别处，只能配置） -->
-              <div class="s-row" style="margin-top:8px">
-                <input class="s-input" v-model="repoPath" :placeholder="t('仓库路径（含 services/stt_server.py）', 'Repo path (contains services/stt_server.py)')" @change="saveLocal" />
-                <button class="s-btn" @click="detectPaths" :disabled="detecting">{{ detecting ? '...' : t('自动探测', 'Detect') }}</button>
-              </div>
-              <div class="s-row" style="margin-top:4px">
-                <input class="s-input" v-model="pythonPath" :placeholder="t('Python 解释器（如 .venv/bin/python）', 'Python interpreter (e.g. .venv/bin/python)')" @change="saveLocal" />
-              </div>
-              <div class="s-row" style="margin-top:4px">
-                <span class="s-tip" style="margin:0">{{ t('端口', 'Ports') }}</span>
-                <input class="s-input s-port" v-model.number="sttPort" type="number" min="1024" max="65535"
-                  :title="t('STT 端口', 'STT port')" @change="saveLocal" />
-                <input class="s-input s-port" v-model.number="llmPort" type="number" min="1024" max="65535"
-                  :title="t('LLM 端口', 'LLM port')" @change="saveLocal" />
-                <label class="toggle"><input type="checkbox" v-model="localAutoStart" @change="saveLocal" /><span class="slider"></span></label>
-                <span class="s-label">{{ t('随应用启动', 'Start with app') }}</span>
-              </div>
-              <!-- huggingface.co 在大陆常常连不上,首次下载模型会一直卡在「正在加载」。 -->
-              <div class="s-row" style="margin-top:4px">
-                <span class="s-tip" style="margin:0;flex:1">{{ t('模型下载源', 'Model download source') }}</span>
-                <select class="s-select" style="width:auto" v-model="hfEndpoint" @change="onHfEndpointChange">
-                  <option value="">{{ t('HuggingFace 官方', 'HuggingFace (official)') }}</option>
-                  <option value="https://hf-mirror.com">{{ t('hf-mirror.com(国内镜像)', 'hf-mirror.com (mirror in China)') }}</option>
-                </select>
-              </div>
-              <div v-if="hfEndpoint" class="s-tip">{{ t('只在国内网络下选它:境外访问这个镜像会被转回 huggingface.co,反而下载失败。', 'Only pick this on a network inside mainland China: from elsewhere the mirror redirects back to huggingface.co and downloads fail.') }}</div>
-
-              <div v-if="pathProblem" class="s-tip srv-problem">⚠ {{ pathProblem }}</div>
-
-              <!-- 环境体检(F2):上面只查了「解释器文件在不在」。版本不对、依赖没装全、
-                   torch 缺失这些,以前要等服务起不来、翻日志才知道。 -->
-              <div class="s-row" style="margin-top:6px">
-                <span class="s-tip" style="margin:0;flex:1">{{ t('服务起不来、或刚建完环境时，先体检一下 Python 环境。', 'If a service will not start, or you just set up the environment, check the Python environment first.') }}</span>
-                <button class="s-btn" @click="runEnvCheck" :disabled="envChecking">{{ envChecking ? t('检查中…', 'Checking…') : t('环境体检', 'Check environment') }}</button>
-              </div>
-              <div v-if="envError" class="s-tip s-err">{{ envError }}</div>
-              <div v-if="envReport" class="env-report">
-                <div v-for="it in envReport.items" :key="it.id" class="env-item">
-                  <div class="perm-head">
-                    <span class="s-label">{{ it.label }}</span>
-                    <span :class="['perm-state', ENV_CHIP[it.status].cls]">{{ ENV_CHIP[it.status].text }}</span>
-                  </div>
-                  <div class="s-tip env-detail">{{ it.detail }}</div>
-                  <div v-if="it.fix" class="s-tip srv-problem">→ {{ it.fix }}</div>
-                </div>
-                <!-- 命令照样给出来:想在自己的终端里跑、看着它跑的人可以复制;
-                     不想碰终端的用下面的「一键建环境」(LocalSetup)。 -->
-                <template v-if="!envReport.ok">
-                  <div class="s-tip" style="margin-top:6px">{{ t('用下面的按钮重建环境，或者在终端里运行这条命令，然后再体检一次：', 'Rebuild the environment with the button below, or run this command in a terminal, then check again:') }}</div>
-                  <div class="s-row" style="margin-top:4px">
-                    <code class="env-cmd">{{ envReport.setup_command }}</code>
-                    <button class="s-btn" @click="copyEnvCommand">{{ t('复制命令', 'Copy command') }}</button>
-                  </div>
-                </template>
-                <div v-else class="s-tip" style="margin-top:6px">{{ t('环境没有问题。', 'The environment looks good.') }}{{ envReport.items.some(i => i.status === 'warn') ? t('标黄的几项不影响运行，按提示处理即可。', " Items in yellow don't stop it from running; follow their hints when convenient.") : '' }}</div>
-              </div>
-              <!-- 没有仓库 / 没有 .venv / 体检没过时,可以直接在这里一键装好(见 LocalSetup.vue)。 -->
-              <LocalSetup :repo-path="repoPath" :env-broken="!!envReport && !envReport.ok" @done="onLocalSetupDone" />
-
-              <!-- 子进程输出搬到「日志」标签页去了：两个日志框并排摆在设置里，
-                   谁也分不清哪个是客户端自己的、哪个是 Python 服务打出来的。 -->
-              <div class="s-row" style="margin-top:6px">
-                <span class="s-tip" style="margin:0;flex:1">{{ t('服务起不来时，输出在「日志」里按 STT / LLM 分开看。', 'If a service will not start, see its output under Logs (STT and LLM separately).') }}</span>
-                <button class="s-btn" @click="openLog('stt')">{{ t('查看日志', 'View logs') }}</button>
-              </div>
-              <details class="s-help">
-                <summary>{{ t('进程归属是怎么判断的？', 'How is process ownership determined?') }}</summary>
-                <div class="s-tip">{{ t('端口上已经有服务就直接连接，不会重复启动。你自己在终端里跑的服务，只要工作目录就是上面这个仓库，会标成「外部（本项目）」，照样可以从这里停止和重启；认不出来源的进程标成「外部（未识别）」，本应用只连接、绝不停它。', 'If a service is already on the port, the app connects to it instead of starting another. A service you run in your own terminal is marked “External (this project)” when its working directory is the repo above, and can still be stopped and restarted from here. A process of unknown origin is marked “External (unknown)”: the app only connects to it and never stops it.') }}</div>
-              </details>
-            </template>
-          </div>
-
-          <!-- 手机直连(局域网):不用在终端里设环境变量、手动生成令牌。只在本地管理模式下有意义。 -->
-          <div v-if="serverMode === 'local'" class="s-section">
-            <div class="s-title">{{ t('手机直连(局域网)', 'Phone access (same network)') }}</div>
-            <div class="s-row" style="margin-top:0">
-              <label class="toggle"><input type="checkbox" :checked="lanShare?.enabled ?? false" @change="toggleLanShare(($event.target as HTMLInputElement).checked)" :disabled="lanBusy || !lanShare" /><span class="slider"></span></label>
-              <span class="s-label">{{ t('允许手机通过局域网连接', 'Allow phones on my network to connect') }}</span>
-            </div>
-            <div class="s-tip">{{ t('打开后,STT 服务会监听局域网,并要求访问令牌(自动生成)。改动会重启本应用启动的服务。只有同一个网络里、知道令牌的设备才能用;不要把这个端口映射到公网。', "When on, the STT service listens on your network and requires an access token (generated for you). Changing it restarts the services this app started. Only devices on the same network that know the token can use it; don't forward this port to the internet.") }}</div>
-            <template v-if="lanShare?.enabled">
-              <div class="s-row">
-                <span class="s-tip lan-label">{{ t('地址', 'Address') }}</span>
-                <code v-if="lanShare.address" class="lan-value" :title="lanShare.address">{{ lanShare.address }}</code>
-                <span v-else class="s-tip srv-problem" style="flex:1;margin:0">{{ t('没找到这台电脑的局域网地址,请自己查(Windows 用 ipconfig),地址形如 http://<局域网 IP>:', "Couldn't find this computer's network address; look it up yourself (ipconfig on Windows). It looks like http://<LAN IP>:") }}{{ lanShare.port }}</span>
-                <button v-if="lanShare.address" class="s-btn" @click="copyText(lanShare.address, t('地址已复制', 'Address copied'))">{{ t('复制', 'Copy') }}</button>
-              </div>
-              <div class="s-row" style="margin-top:4px">
-                <span class="s-tip lan-label">{{ t('令牌', 'Token') }}</span>
-                <code class="lan-value" :title="lanShare.token ?? ''">{{ lanShare.token }}</code>
-                <button class="s-btn" @click="copyText(lanShare.token ?? '', t('令牌已复制', 'Token copied'))">{{ t('复制', 'Copy') }}</button>
-              </div>
-              <div class="s-row" style="margin-top:4px">
-                <button class="s-btn" @click="copyText(lanPhoneText, t('已复制,发到手机上', 'Copied — send it to your phone'))">{{ t('复制手机要填的信息', 'Copy what the phone needs') }}</button>
-                <button class="s-btn" @click="regenerateLanToken" :disabled="lanBusy">{{ t('重新生成令牌', 'New token') }}</button>
-              </div>
-              <div class="s-tip">{{ t('手机上的「语音输入」里:服务地址填上面的地址,访问令牌填上面的令牌,点「保存并测试连接」。手机要和这台电脑在同一个 Wi-Fi。', "In the phone's Voice Input app: enter the address and token above and tap Save & test connection. The phone must be on the same Wi-Fi as this computer.") }}</div>
-              <div v-if="lanShare.firewall_command" class="s-tip">
-                {{ t('Windows 第一次会弹出防火墙提示,选「专用网络」并允许。没弹、或手机还是连不上时,用管理员 PowerShell 执行:', 'Windows shows a firewall prompt the first time: choose Private networks and allow. If it does not, or the phone still cannot connect, run this in an administrator PowerShell:') }}
-                <div class="s-row" style="margin-top:4px">
-                  <code class="pair-cmd" style="flex:1">{{ lanShare.firewall_command }}</code>
-                  <button class="s-btn" @click="copyText(lanShare.firewall_command ?? '', t('命令已复制', 'Command copied'))">{{ t('复制', 'Copy') }}</button>
-                </div>
-              </div>
-            </template>
-            <div v-if="lanNote" class="s-tip srv-problem">{{ lanNote }}</div>
-            <div v-if="lanError" class="s-tip s-err">{{ lanError }}</div>
-          </div>
-
-          <!-- 手机配对:手机上的「语音输入」扫码就把服务地址填好。只在本地管理模式下有意义。 -->
-          <div v-if="serverMode === 'local'" class="s-section">
-            <div class="s-title">{{ t('配对手机', 'Pair a phone') }}</div>
-            <div class="s-row" style="margin-top:0">
-              <span class="s-tip" style="margin:0;flex:1">{{ t('手机上的「语音输入」App 扫一下二维码,就自动填好这台电脑的服务地址,不用手打。走 Tailscale,只有你 tailnet 里的设备能连。', "Scan a QR code with the Voice Input app on your phone to fill in this computer's service address, no typing. Goes through Tailscale; only devices in your tailnet can connect.") }}</span>
-              <button class="s-btn" @click="loadPairing" :disabled="pairingBusy">{{ pairingBusy ? '...' : (pairing?.status === 'ready' ? t('刷新', 'Refresh') : t('显示二维码', 'Show QR code')) }}</button>
-            </div>
-            <template v-if="pairing">
-              <template v-if="pairing.status === 'ready'">
-                <div v-if="pairing.qr_svg" class="pair-qr" v-html="pairing.qr_svg"></div>
-                <div class="s-tip pair-steps">{{ t('用手机相机扫上面的二维码,选「在 语音输入 中打开」,再点「使用」。', 'Scan the code with your phone camera, choose "Open in Voice Input", then tap Use.') }}</div>
-                <div class="s-row" style="margin-top:4px">
-                  <span class="s-tip pair-address" style="margin:0;flex:1" :title="pairing.address ?? ''">{{ pairing.address }}</span>
-                  <button class="s-btn" @click="copyPairingLink">{{ t('复制链接', 'Copy link') }}</button>
-                </div>
-              </template>
-              <template v-else>
-                <div class="s-tip srv-problem">{{ pairing.message }}</div>
-                <div v-if="pairing.status === 'needs_serve' && pairing.command" class="s-row" style="margin-top:4px">
-                  <code class="pair-cmd" style="flex:1">{{ pairing.command }}</code>
-                  <button class="s-btn" @click="enablePairing" :disabled="pairingBusy">{{ pairingBusy ? t('开启中…', 'Enabling…') : t('开启手机访问', 'Enable phone access') }}</button>
-                </div>
-              </template>
-              <div v-if="pairing.status === 'ready' && pairing.message" class="s-tip srv-problem">{{ pairing.message }}</div>
-            </template>
-            <div v-if="pairingError" class="s-tip s-err">{{ pairingError }}</div>
-          </div>
-
-          <!-- Models -->
-          <div class="s-section">
-            <div class="s-title">{{ t('STT 模型', 'STT model') }}</div>
-            <select class="s-select" v-model="sttModel" @change="switchStt">
-              <!-- 以前只显示内部名(qwen_asr_mlx_native_small),本机跑不了的模型也照样能选。 -->
-              <option v-for="m in sortedSttModels" :key="m.name" :value="m.name"
-                :disabled="!m.available && !m.is_loaded" :title="m.name">
-                {{ sttModelLabel(m) }}
-              </option>
-            </select>
-            <div v-if="sttLoading" class="s-loading">{{ sttSwitchNote || t('切换中...', 'Switching...') }}</div>
-            <!-- 默认模型是服务端按这台机器的硬件挑的(识别和后处理是配成一套的,免得抢显存)。
-                 说出来,用户才知道「推荐」那一项是怎么来的、自己换大换小会碰到什么。 -->
-            <div v-if="hardwarePlanNote" class="s-tip">{{ hardwarePlanNote }}</div>
-          </div>
-
-          <div class="s-section">
-            <div class="s-title">{{ t('LLM 后处理', 'LLM post-processing') }}</div>
-            <div class="s-row">
-              <label class="toggle"><input type="checkbox" v-model="llmEnabled" @change="toggleLlm" :disabled="llmToggling || !llmSupported" /><span class="slider"></span></label>
-              <span class="s-label" :class="{ 'llm-busy': llmToggling }">{{ llmSupported ? llmToggleText : t('不可用', 'Unavailable') }}</span>
-            </div>
-            <!-- 跑不了 LLM 后处理的机器(非 Apple 平台又没装 llama.cpp)把开关置灰,并照搬服务端给的原因(里面有安装命令)。
-                 以前照样能拨,拨了要等满 30 秒才说「还在加载模型」(F17)。 -->
-            <div v-if="!llmSupported" class="s-tip" style="margin-top:4px">
-              {{ llmUnsupportedReason || t('这台机器不支持 LLM 后处理', "This machine doesn't support LLM post-processing") }}
-            </div>
-            <!-- 非 Apple 平台上没装 llama.cpp:以前只有上面那句话里的一条命令,得去终端里跑。
-                 仓库没配好时这一块自己不显示(那种情况先去「服务」页把环境建起来)。 -->
-            <LocalSetup v-if="!llmSupported && serverMode === 'local' && connected" :repo-path="repoPath" :env-broken="false" llm-missing @done="onLocalSetupDone" />
-            <!-- 本地管理模式下这个开关不只是个标志位:LLM 服务跟着它起停。
-                 加载模型要几秒,开关这几秒是锁着的——得让用户知道那不是卡死。 -->
-            <div v-else-if="serverMode === 'local'" class="s-tip" style="margin-top:4px">
-              {{ t('LLM 服务跟着这个开关走：打开时启动（加载模型要几秒），关闭时停止，不用一直占着内存。只停本应用启动的那个；你自己在终端里跑的服务会保留。', "The LLM service follows this switch: turning it on starts the service (loading the model takes a few seconds), turning it off stops it so it doesn't sit in memory. Only the one this app started is stopped; a service you run in your own terminal is left alone.") }}
-            </div>
-            <!-- 默认的 LLM 要下 3–7 GB:打开开关后以前只有一句「正在启动 LLM 服务…」,
-                 30 秒后弹一句「还在加载」,之后就什么都没有了。 -->
-            <div v-if="llmLoadingNote" class="s-loading">{{ llmLoadingNote }}</div>
-            <!-- 模型没放在显卡上(装成了 CPU 版、显存不够退回来的):默认模型在 CPU 上一句话
-                 要等好几秒,得说出来,不然只会觉得「后处理怎么这么慢」。 -->
-            <div v-else-if="llmEnabled && llmSlowNote" class="s-tip srv-problem">⚠ {{ llmSlowNote }}</div>
-            <div v-if="llmEnabled" style="margin-top: 8px;">
-              <select v-if="llmModels.length" class="s-select" v-model="llmModel" @change="switchLlm">
-                <option v-for="m in llmModels" :key="m.name" :value="m.name">
-                  {{ llmModelLabel(m) }}
-                </option>
-              </select>
-              <!-- 空下拉框什么也不说明。拿不到列表基本只有一个原因:LLM 服务
-                   还没起来(或刚起来还在加载),所以直说,并给一个重试按钮。 -->
-              <div v-else class="s-tip">
-                {{ t('取不到 LLM 模型列表——LLM 服务可能还没就绪。', "Couldn't get the LLM model list — the LLM service may not be ready yet.") }}
-                <button class="s-btn" style="margin-left:6px" @click="loadLlmModels"
-                  :disabled="llmModelsLoading">{{ llmModelsLoading ? '...' : t('重试', 'Retry') }}</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- LLM Prompt -->
-          <div v-if="llmEnabled" class="s-section">
-            <div class="s-title">{{ t('提示词', 'Prompt') }}</div>
-            <textarea class="s-textarea" v-model="promptText" rows="3" :placeholder="t('LLM 后处理提示词...', 'LLM post-processing prompt...')" />
-            <div class="s-row" style="margin-top:4px">
-              <button class="s-btn" @click="loadPrompt" :disabled="promptLoading">{{ t('重新读取', 'Reload') }}</button>
-              <button class="s-btn" @click="savePrompt" :disabled="promptLoading || !promptLoaded">{{ t('保存', 'Save') }}</button>
-              <button class="s-btn" @click="resetPrompt" :disabled="promptLoading">{{ t('恢复默认', 'Reset to default') }}</button>
-              <select class="s-select" style="width:auto" v-model="promptPreset" @change="applyPromptPreset">
-                <option value="">{{ t('套用预设…', 'Apply preset…') }}</option>
-                <option v-for="p in PROMPT_PRESETS" :key="p.id" :value="p.id">{{ p.label }}</option>
-              </select>
-            </div>
-            <!-- 单独一行:和四个按钮挤在一起时会被压成一条窄窄的竖栏。 -->
-            <div v-if="promptStatus" class="s-tip" style="margin-top:4px">{{ promptStatus }}</div>
-          </div>
-
-          <!-- 个人词库(F13):人名、产品名总被认错。不依赖 LLM 后处理,关着也生效。 -->
-          <div class="s-section">
-            <div class="s-title">{{ t('个人词库', 'Personal vocabulary') }}</div>
-            <textarea class="s-textarea" v-model="vocabText" rows="4" :disabled="!connected"
-              :placeholder="t('一行一条:\n石枫            (热词:同音字优先写成它)\n陶睿 => Tauri    (替换:识别成左边就改成右边)', 'One entry per line:\nKubernetes        (hotword: preferred when it sounds alike)\ntaury => Tauri    (replacement: left becomes right)')" />
-            <div class="s-row" style="margin-top:4px">
-              <button class="s-btn" @click="saveVocabulary" :disabled="vocabBusy || !connected">{{ t('保存', 'Save') }}</button>
-              <span class="s-tip">{{ vocabSummary }}</span>
-            </div>
-          </div>
+            </section>
           </template>
 
-          <!-- 常规 -->
-          <template v-else-if="tab === 'general'">
-          <!-- Audio -->
-          <div class="s-section">
-            <div class="s-title">{{ t('麦克风', 'Microphone') }}</div>
-            <div class="s-row">
-              <select class="s-select" v-model="selectedDevice" @change="onDeviceChange" style="flex:1">
-                <option :value="null">{{ t('默认设备', 'Default device') }}</option>
-                <option v-for="d in audioDevices" :key="d.name" :value="d.name">
-                  {{ d.default ? t(`${d.name}（系统默认）`, `${d.name} (system default)`) : d.name }}
-                </option>
-              </select>
-              <button class="s-btn" @click="refreshDevices" :title="t('刷新', 'Refresh')">🔄</button>
-            </div>
-          </div>
-
-          <!-- 识别语言:配置里一直有 audio.language,每次转写也会发给服务端,
-               但界面上没有入口,只能手改 config.json。 -->
-          <div class="s-section">
-            <div class="s-title">{{ t('识别语言', 'Speech language') }}</div>
-            <select class="s-select" v-model="language" @change="onLanguageChange">
-              <option v-for="o in languageOptions" :key="o.code" :value="o.code">{{ o.label }}</option>
-            </select>
-            <div class="s-tip">
-              {{ t('明确只说一种语言时指定它,能少一些误判;中英混说选「自动」。', 'If you only speak one language, pick it to cut down on misrecognition; for mixed Chinese and English choose Auto.') }}
-              {{ t('粤语需要 Qwen3-ASR 或 Whisper large-v3 系列,较小的 Whisper 模型会按中文识别。', 'Cantonese needs Qwen3-ASR or a Whisper large-v3 model; smaller Whisper models transcribe it as Mandarin.') }}
-            </div>
-          </div>
-
-          <!-- Hotkey -->
-          <div class="s-section">
-            <div class="s-title">{{ t('快捷键', 'Hotkey') }}</div>
-            <div class="s-row">
-              <!-- 显示成人能读的形式(macOS 上 ⌃⌥⇧,其它平台 Ctrl+Alt),配置里存的串不变;
-                   悬停能看到原串,排查问题时对得上 config.json。 -->
-              <input class="s-input hotkey-field" :value="hotkeyFieldText" readonly
-                :placeholder="hotkeyRecording ? t('请按下快捷键…', 'Press a hotkey…') : formatHotkey(defaultHotkey)"
-                :title="hotkeyStr" :class="{ recording: hotkeyRecording }" @click="startHotkeyRecording" />
-              <button class="s-btn" @click="startHotkeyRecording">{{ hotkeyRecording ? t('取消', 'Cancel') : t('录制', 'Record') }}</button>
-              <button class="s-btn" @click="applyHotkey" :disabled="!hotkeyChanged">{{ t('应用', 'Apply') }}</button>
-            </div>
-            <!-- Fn 在网页里按不出 keydown,录不下来,只能直接选。 -->
-            <div v-if="IS_MAC" class="s-row" style="margin-top:4px">
-              <button class="s-btn" @click="useFnHotkey">{{ t('用 Fn(🌐)键', 'Use Fn (🌐) key') }}</button>
-              <span class="s-tip" style="margin:0">{{ t('需要在「系统设置 → 键盘」把「按下 🌐 键时」设为「不执行任何操作」', 'In System Settings → Keyboard, set “Press 🌐 key to” to “Do Nothing”') }}</span>
-            </div>
-            <div v-if="hotkeyRecording" class="s-tip">
-              {{ t(`请按下快捷键组合…支持 ${IS_MAC ? '⌃ ⌥ ⇧ ⌘' : 'Ctrl / Alt / Shift / Win'} 加字母、数字、空格、回车、Tab、Esc、${IS_LINUX ? 'F1–F12' : 'F1–F20'} 等。`,
-                `Press a key combination… ${IS_MAC ? '⌃ ⌥ ⇧ ⌘' : 'Ctrl / Alt / Shift / Win'} plus a letter, digit, Space, Enter, Tab, Esc, ${IS_LINUX ? 'F1–F12' : 'F1–F20'} and so on.`) }}
-            </div>
-            <div v-if="hotkeyMsg" :class="['s-tip', hotkeyMsgErr ? 's-err' : 'srv-problem']">{{ hotkeyMsg }}</div>
-            <div class="s-row" style="margin-top:6px">
-              <label class="toggle"><input type="checkbox" v-model="distinguishSides" @change="toggleDistinguishSides" /><span class="slider"></span></label>
-              <span class="s-label">{{ t('区分左右修饰键', 'Distinguish left/right modifiers') }}</span>
-            </div>
-            <div class="s-tip">
-              {{ t('关掉之后,录下来的 ', 'When off, a recorded ') }}<code>left_ctrl</code>{{ t(' 左右两个 Ctrl 都能触发。', ' is triggered by either Ctrl.') }}
-              {{ t('不写左右的写法(如 ', 'Forms without a side (like ') }}<code>ctrl+alt</code>{{ t(')本来就两边都认,不受这个开关影响。', ") always match both sides and aren't affected by this switch.") }}
-            </div>
-            <div class="s-row" style="margin-top:6px">
-              <span class="s-label" style="flex:1">{{ t('录音方式', 'Recording mode') }}</span>
-              <select class="s-select" style="width:auto" v-model="hotkeyToggle" @change="onHotkeyToggleChange">
-                <option :value="false">{{ t('按住说话,松开结束', 'Hold to talk, release to stop') }}</option>
-                <option :value="true">{{ t('按一下开始,再按一下结束', 'Press to start, press again to stop') }}</option>
-              </select>
-            </div>
-            <div class="s-tip">{{ t('录音中按 Esc 可放弃这一段(不识别)。', 'Press Esc while recording to discard it (nothing is transcribed).') }}</div>
-          </div>
-
-          <!-- Toggles -->
-          <div class="s-section">
-            <div class="s-row">
-              <label class="toggle"><input type="checkbox" v-model="autoInputEnabled" @change="onAutoInputToggle" /><span class="slider"></span></label>
-              <span class="s-label">{{ t('自动输入到窗口', 'Auto-insert into window') }}</span>
-            </div>
-            <div v-if="autoInputEnabled" class="s-row" style="margin-top:6px">
-              <span class="s-label" style="flex:1">{{ t('输入方式', 'Insert method') }}</span>
-              <select class="s-select" style="width:auto" v-model="inputMethod" @change="onInputMethodChange">
-                <option value="paste">{{ t('粘贴(推荐)', 'Paste (recommended)') }}</option>
-                <option value="type">{{ t('模拟打字', 'Simulate typing') }}</option>
-                <option value="copy">{{ t('只复制到剪贴板', 'Copy to clipboard only') }}</option>
-              </select>
-            </div>
-            <div v-if="autoInputEnabled" class="s-tip">
-              {{ inputMethod === 'paste'
-                ? t('借用剪贴板一次性贴进去,贴完把原来的剪贴板内容还回去。长文本快,不受输入法影响。', 'Pastes through the clipboard in one go, then puts your previous clipboard contents back. Fast for long text and unaffected by input methods.')
-                : inputMethod === 'type'
-                  ? t('逐字模拟键盘。文本里的换行会变成回车 —— 在聊天软件里等于直接发送。只在某个输入框不接受粘贴时用。', "Types character by character. Line breaks become Enter — in chat apps that sends the message. Use it only when a field won't accept paste.")
-                  : t('识别结果只放进剪贴板,不碰当前窗口,自己按粘贴。不需要「辅助功能」权限。', "Only puts the result on the clipboard without touching the current window; paste it yourself. Doesn't need the Accessibility permission.") }}
-            </div>
-            <div class="s-row" style="margin-top:6px">
-              <span class="s-label" style="flex:1">界面语言 / Language</span>
-              <select class="s-select" style="width:auto" v-model="uiLanguage" @change="onUiLanguageChange">
-                <option value="auto">{{ t('跟随系统', 'System default') }}</option>
-                <option value="zh">中文</option>
-                <option value="en">English</option>
-              </select>
-            </div>
-            <div class="s-row" style="margin-top:6px">
-              <label class="toggle"><input type="checkbox" v-model="autoStart" @change="toggleAutoStart" /><span class="slider"></span></label>
-              <span class="s-label">{{ t('开机自启动', 'Start at login') }}</span>
-            </div>
-            <div class="s-row" style="margin-top:6px">
-              <label class="toggle"><input type="checkbox" v-model="startMinimized" @change="toggleStartMinimized" /><span class="slider"></span></label>
-              <span class="s-label">{{ t('启动时最小化', 'Start minimized') }}</span>
-            </div>
-            <div class="s-row" style="margin-top:6px">
-              <label class="toggle"><input type="checkbox" v-model="saveHistory" @change="onSaveHistoryToggle" /><span class="slider"></span></label>
-              <span class="s-label">{{ t('保存识别历史', 'Save transcription history') }}</span>
-            </div>
-            <div class="s-tip">
-              {{ saveHistory
-                ? t(`存在本机的应用数据目录里(最多 ${HISTORY_CAP} 条),不会上传。重启后主界面仍能搜到、再次输入。`, `Kept in this computer's app data folder (up to ${HISTORY_CAP} entries), never uploaded. Still searchable and reusable from the main window after a restart.`)
-                : t('新的识别结果只留到这次退出为止,不写进磁盘。', 'New results are kept only until you quit and are never written to disk.') }}
-            </div>
-            <!-- 关掉保存时问一次已有的要不要删:关开关的人多半是不想留痕,
-                 但也可能只是不想再存新的,替他删掉就找不回来了。 -->
-            <div v-if="askClearHistory" class="choice-banner" style="margin-top:6px">
-              <div class="choice-q">{{ t(`已停止保存。已有的 ${historyTotal} 条记录要一起删掉吗?`, `Saving is off. Delete the ${historyTotal} existing entries too?`) }}</div>
-              <div class="choice-actions">
-                <button class="s-btn" @click="confirmClearHistory">{{ t('删除', 'Delete') }}</button>
-                <button class="s-btn" @click="askClearHistory = false">{{ t('保留', 'Keep') }}</button>
-              </div>
-            </div>
-            <div class="s-row" style="margin-top:6px">
-              <label class="toggle"><input type="checkbox" v-model="contextAwareness" @change="onContextAwarenessToggle" /><span class="slider"></span></label>
-              <span class="s-label">{{ t('上下文感知', 'Context awareness') }}</span>
-            </div>
-            <div class="s-tip">
-              {{ contextAwareness
-                ? t('说话时把当前应用名、窗口标题和最近输进这个窗口的几句发给识别服务,用来判断同音字、人名和术语怎么写。只发给你配置的服务,不翻译你说的英文。', "While you speak, the current app name, window title and the last few lines you dictated into that window go to your speech service to pick the right homophones, names and terms. They go only to the service you configured; English you speak is never translated.")
-                : t('不发任何上下文;记着的最近几句已经忘掉,之后也不再记。', 'No context is sent; the recent lines it remembered are forgotten and no new ones are kept.') }}
-            </div>
-          </div>
-          </template>
-
-          <!-- 权限（仅 macOS 显示，这一页也只在 macOS 下出现在标签栏里） -->
-          <template v-else-if="tab === 'perm'">
-          <!-- macOS 系统权限 -->
-          <div class="s-section" v-if="perms?.is_macos">
-            <div class="s-title" style="display:flex;justify-content:space-between;align-items:center">
-              <span>{{ t('系统权限', 'System permissions') }}</span>
-              <button class="s-btn" @click="refreshPermissions" :disabled="permsLoading">
-                {{ permsLoading ? '...' : t('刷新', 'Refresh') }}
-              </button>
-            </div>
-            <div v-for="row in permissionRows" :key="row.key" class="perm-row">
-              <div class="perm-info">
-                <div class="perm-head">
-                  <span class="s-label">{{ row.label }}</span>
-                  <span :class="['perm-state', permStateClass(row.status)]">{{ permStateText(row.status) }}</span>
-                </div>
-                <div class="s-tip" style="margin-top:2px">{{ row.desc }}</div>
-              </div>
-              <div class="perm-actions">
-                <button v-if="row.canRequest" class="s-btn" @click="requestPerm(row.key)" :disabled="permBusy === row.key">
-                  {{ permBusy === row.key ? '...' : t('请求授权', 'Request') }}
-                </button>
-                <button class="s-btn" @click="openPermSettings(row.key)">{{ t('打开设置', 'Open Settings') }}</button>
-              </div>
-            </div>
-            <div class="s-tip" style="margin-top:6px">
-              {{ t('已拒绝的权限系统不会再弹窗，需在「系统设置 → 隐私与安全性」中手动勾选；辅助功能改动后可能需要重启本应用。系统设置里开关明明开着、这里却显示「已拒绝」:多半是应用更新后签名身份变了,在那个列表里选中 Voice Input 点「−」删掉,再重新添加。', "Once a permission is denied, macOS won't ask again — turn it on in System Settings → Privacy & Security. After changing Accessibility you may need to restart this app. If the switch in System Settings is already on but this shows Denied, the app’s signature probably changed with an update: select Voice Input in that list, remove it with “−”, then add it again.") }}
-            </div>
-          </div>
-          </template>
-
-          <!-- 日志 -->
-          <template v-else-if="tab === 'logs'">
+          <!-- ── 日志 ── -->
           <!-- 合并后的日志：客户端自己的日志和两个 Python 服务的输出共用一个框，
                用上面的来源按钮切。不做时间线交织——三路日志的时间戳格式各不相同，
                按猜测把它们排在一起只会造出一条看着可信、其实是编的时间线。 -->
-          <div class="s-section">
-            <div class="s-title" style="display:flex;justify-content:space-between;align-items:center">
-              <span>{{ t('日志', 'Logs') }}</span>
-              <span style="color:var(--muted);font-size:0.65rem">{{ t(`${activeLog.length} 行`, `${activeLog.length} lines`) }}</span>
-            </div>
-            <div class="s-row mode-switch">
-              <button v-for="s in logSources" :key="s.id"
-                :class="['s-btn', 'mode-btn', { active: logSource === s.id }]"
-                @click="logSource = s.id">{{ s.label }}</button>
-            </div>
-            <div class="log-box" ref="logBoxRef">
-              <div v-for="(entry, i) in activeLog" :key="i" :class="['log-entry', entry.level]">
-                {{ entry.msg }}
+          <template v-else-if="tab === 'logs'">
+            <section class="grp">
+              <div class="s-row mode-switch">
+                <button v-for="s in logSources" :key="s.id"
+                  :class="['s-btn', 'mode-btn', { active: logSource === s.id }]"
+                  @click="logSource = s.id">{{ s.label }}</button>
               </div>
-              <div v-if="activeLog.length === 0" class="log-empty">{{ logEmptyText }}</div>
-            </div>
-            <div class="s-row" style="margin-top:4px">
-              <template v-if="logSource === 'client'">
-                <button class="s-btn" @click="guiLogs = []">{{ t('清空', 'Clear') }}</button>
-                <!-- 界面上只留最近 500 行，完整的在日志文件里；报问题时一键带上版本和系统。 -->
-                <button class="s-btn" @click="openLogDir" :disabled="!guiLogFile">{{ t('打开日志目录', 'Open log folder') }}</button>
-                <button class="s-btn" @click="copyDiagnostics">{{ t('复制诊断信息', 'Copy diagnostics') }}</button>
-              </template>
-              <button v-else class="s-btn" @click="refreshServers" :disabled="serversLoading">
-                {{ serversLoading ? '...' : t('刷新', 'Refresh') }}
-              </button>
-            </div>
-            <div v-if="activeLogPath" class="s-tip" style="margin-top:4px">{{ t('文件：', 'File: ') }}{{ activeLogPath }}</div>
-          </div>
-          </template>
-
-          <!-- 关于 -->
-          <template v-else>
-          <!-- 关于：版本号只有一个来源(gui/src-tauri/Cargo.toml)，构建 ID 每次构建都换，
-               本地反复构建时全靠它认出手里跑的是哪个产物。 -->
-          <div class="s-section">
-            <div class="s-title">{{ t('关于', 'About') }}</div>
-            <div class="about-row"><span class="s-label">{{ t('版本', 'Version') }}</span><span class="about-val">v{{ build.version }}</span></div>
-            <div class="about-row">
-              <span class="s-label">{{ t('构建', 'Build') }}</span>
-              <span class="about-val mono" :title="build.build_id">{{ buildShort }}</span>
-            </div>
-            <div class="about-row"><span class="s-label">{{ t('构建时间', 'Built at') }}</span><span class="about-val mono">{{ build.built_at }}</span></div>
-            <div class="s-row" style="margin-top:6px">
-              <button class="s-btn" @click="copyBuildId">{{ t('复制完整构建 ID', 'Copy full build ID') }}</button>
-            </div>
-          </div>
-
-          <!-- Update -->
-          <div class="s-section">
-            <div class="s-title">{{ t('软件更新', 'Software update') }}</div>
-            <!-- 更新通道(给帮忙测试的人),和「服务」页的「换分支」对应。规则见 update.rs 的「更新通道」。 -->
-            <div class="about-row">
-              <span class="s-label">{{ t('更新通道', 'Update channel') }}</span>
-              <select class="s-select" style="width:auto" v-model="updateChannel" @change="onUpdateChannelChange" :disabled="updateChecking || updateInstalling || channelSaving">
-                <option value="stable">{{ t('正式版', 'Stable') }}</option>
-                <option value="beta">{{ t('测试版', 'Beta') }}</option>
-              </select>
-            </div>
-            <div v-if="updateChannel === 'beta'" class="s-tip">{{ t('测试版能先用上还没正式发布的改动，但可能不稳定；正式版发布时也会收到。换回「正式版」可以装回最新的正式版。', "Beta builds get changes before they're released and may be unstable; you also get every stable release. Switch back to Stable to reinstall the latest stable release.") }}</div>
-            <div v-else-if="currentIsPrerelease" class="s-tip srv-problem">⚠ {{ t('现在用的是测试版。「检查更新」会提供最新的正式版，它的版本号可能比现在的旧，装上就回到正式版。', 'You are on a beta build. Check for updates offers the latest stable release, which may have a lower version number; installing it takes you back to stable.') }}</div>
-            <div v-if="updateInfo" class="update-info">
-              <span :class="updateInfo.available ? 'update-new' : 'update-ok'">
-                {{ updateInfo.available ? (updateInfo.is_downgrade ? t(`切回正式版: ${updateInfo.latest_version}`, `Back to stable: ${updateInfo.latest_version}`) : t(`新版本: ${updateInfo.latest_version}`, `New version: ${updateInfo.latest_version}`)) : t('已是最新版本', "You're up to date") }}
-              </span>
-              <span class="s-tip">{{ t('当前: ', 'Current: ') }}v{{ updateInfo.current_version }}</span>
-              <p v-if="updateInfo.body && updateInfo.available" class="update-body">{{ updateInfo.body }}</p>
-            </div>
-            <div v-if="updateInfo?.notice" class="s-tip">{{ updateInfo.notice }}</div>
-            <div v-if="updateStatus" class="s-tip" :class="{ ok: updateStatusType === 'ok' }">{{ updateStatus }}</div>
-            <div class="s-row" style="margin-top:4px">
-              <button class="s-btn" @click="doCheckUpdate" :disabled="updateChecking">
-                {{ updateChecking ? t('检查中...', 'Checking...') : t('检查更新', 'Check for updates') }}
-              </button>
-              <button v-if="updateInfo?.available" class="s-btn" @click="doInstallUpdate" :disabled="updateInstalling" style="background:var(--green);color:var(--bg)">
-                {{ updateInstalling ? t('下载中...', 'Downloading...') : t('下载安装', 'Download and install') }}
-              </button>
-            </div>
-          </div>
-
-          <!-- 托盘建不成（Linux 缺 AppIndicator 等）时，托盘里的「退出」不存在，
-               关闭按钮又只是最小化——这里是唯一的退出口。 -->
-          <div class="s-section">
-            <div class="s-title">{{ t('退出', 'Quit') }}</div>
-            <div v-if="!trayOk" class="s-tip srv-problem">⚠ {{ t('系统托盘没能创建（原因见「日志」），关闭按钮只会最小化窗口；要退出请点下面的按钮。', "The system tray couldn't be created (see Logs for why), so the close button only minimizes the window; use the button below to quit.") }}</div>
-            <div v-else class="s-tip">{{ t('关闭按钮只是收起窗口，快捷键仍在后台工作；托盘菜单里也能退出。', 'The close button only hides the window; the hotkey keeps working in the background. You can also quit from the tray menu.') }}</div>
-            <div class="s-row" style="margin-top:4px">
-              <button class="s-btn" @click="quitApp">{{ t('退出应用', 'Quit app') }}</button>
-            </div>
-          </div>
+              <div class="log-box" ref="logBoxRef">
+                <div v-for="(entry, i) in activeLog" :key="i" :class="['log-entry', entry.level]">
+                  {{ entry.msg }}
+                </div>
+                <div v-if="activeLog.length === 0" class="log-empty">{{ logEmptyText }}</div>
+              </div>
+              <div class="btn-row">
+                <template v-if="logSource === 'client'">
+                  <button class="s-btn" @click="guiLogs = []">{{ t('清空', 'Clear') }}</button>
+                  <!-- 界面上只留最近 500 行，完整的在日志文件里；报问题时一键带上版本和系统。 -->
+                  <button class="s-btn" @click="openLogDir" :disabled="!guiLogFile">{{ t('打开日志目录', 'Open log folder') }}</button>
+                  <button class="s-btn" @click="copyDiagnostics">{{ t('复制诊断信息', 'Copy diagnostics') }}</button>
+                </template>
+                <button v-else class="s-btn" @click="refreshServers" :disabled="serversLoading">
+                  {{ serversLoading ? '...' : t('刷新', 'Refresh') }}
+                </button>
+                <span class="btn-row-note">{{ t(`${activeLog.length} 行`, `${activeLog.length} lines`) }}</span>
+              </div>
+              <div v-if="activeLogPath" class="s-tip log-path">{{ t('文件：', 'File: ') }}{{ activeLogPath }}</div>
+            </section>
           </template>
         </div>
       </div>
@@ -649,23 +722,27 @@
 
     <!-- Main Content -->
     <div class="main" v-show="!showSettings">
-      <!-- 缺权限提示(仅 macOS) -->
-      <div v-if="missingPermLabels.length" class="perm-banner" @click="showSettings = true">
-        ⚠️ {{ t(`${missingPermLabels.join('、')}未授权，相关功能不可用 · 点击前往授权`, `${missingPermLabels.join(', ')} not granted, so related features won't work · Click to grant`) }}
+      <!-- 横幅统一一种样子:黄 = 有东西没就绪(点一下去处理),蓝 = 可以做的事,红 = 出过错。 -->
+      <!-- 缺权限提示(仅 macOS):点一下直接到「权限」。 -->
+      <div v-if="missingPermLabels.length" class="banner warn clickable" role="button" tabindex="0"
+        @click="openTab('perm')" @keydown.enter="openTab('perm')">
+        <span class="banner-text">⚠ {{ t(`${missingPermLabels.join('、')}未授权，相关功能不可用 · 点击前往授权`, `${missingPermLabels.join(', ')} not granted, so related features won't work · Click to grant`) }}</span>
       </div>
       <!-- 快捷键监听器没起来(缺权限 / Wayland / 刚授权没重启):按了没反应之前就说清楚。 -->
-      <div v-else-if="hotkeyProblem" class="perm-banner" @click="showSettings = true; tab = 'general'">
-        ⚠️ {{ t('全局快捷键不可用:', 'Global hotkey unavailable: ') }}{{ hotkeyProblem }}
+      <div v-else-if="hotkeyProblem" class="banner warn clickable" role="button" tabindex="0"
+        @click="openTab('input')" @keydown.enter="openTab('input')">
+        <span class="banner-text">⚠ {{ t('全局快捷键不可用:', 'Global hotkey unavailable: ') }}{{ hotkeyProblem }}</span>
       </div>
 
-      <!-- 上次异常退出:系统留了崩溃报告才提示(强制退出、断电之类只记日志)。
-           以前崩了什么都不说,下次启动一切如常,原因只能去翻系统目录。 -->
-      <div v-if="lastCrash" class="crash-banner">
-        <button class="crash-close" :title="t('知道了', 'Dismiss')" @click="dismissCrash">✕</button>
-        <div class="crash-title">⚠️ {{ t('上次异常退出', 'The app quit unexpectedly last time') }}</div>
+      <!-- 上次异常退出:系统留了崩溃报告才提示(强制退出、断电之类只记日志)。 -->
+      <div v-if="lastCrash" class="banner err stack">
+        <div class="banner-head">
+          <span class="banner-title">⚠ {{ t('上次异常退出', 'The app quit unexpectedly last time') }}</span>
+          <button class="banner-close" :title="t('知道了', 'Dismiss')" :aria-label="t('知道了', 'Dismiss')" @click="dismissCrash">✕</button>
+        </div>
         <div class="crash-reason">{{ lastCrash.reason }}</div>
         <div class="crash-meta">{{ t(`v${lastCrash.version} · 启动于 ${lastCrash.started_at}`, `v${lastCrash.version} · started ${lastCrash.started_at}`) }}</div>
-        <div class="choice-actions">
+        <div class="banner-actions">
           <button class="s-btn" @click="revealCrashReport">{{ t('打开崩溃报告所在位置', 'Show crash report') }}</button>
           <button class="s-btn" @click="copyCrashInfo">{{ t('复制诊断信息', 'Copy diagnostics') }}</button>
         </div>
@@ -673,27 +750,29 @@
 
       <!-- 首次使用问一次输出方式。「自动输入」默认关，新用户说完话目标窗口里什么都
            没出现，只会以为坏了；可默认打开又会在没授权辅助功能时直接报错。所以问。 -->
-      <div v-if="showOutputChoice" class="choice-banner">
-        <div class="choice-q">{{ t('说完的文字要自动输入到当前光标处吗？', 'Insert what you say at the cursor automatically?') }}</div>
-        <div class="choice-actions">
-          <button class="s-btn" @click="chooseOutput(true)">{{ t('自动输入', 'Auto-insert') }}</button>
+      <div v-if="showOutputChoice" class="banner info stack">
+        <div class="banner-title">{{ t('说完的文字要自动输入到当前光标处吗？', 'Insert what you say at the cursor automatically?') }}</div>
+        <div class="banner-actions">
+          <button class="s-btn primary" @click="chooseOutput(true)">{{ t('自动输入', 'Auto-insert') }}</button>
           <button class="s-btn" @click="chooseOutput(false)">{{ t('只显示在这里', 'Just show it here') }}</button>
         </div>
-        <div class="s-tip">{{ t('之后随时可以在 ⚙ → 常规 →「自动输入到窗口」里改。', 'You can change this anytime in ⚙ → General → “Auto-insert into window”.') }}</div>
+        <div class="banner-sub">{{ t('之后随时可以在 设置 → 输入 →「自动输入到窗口」里改。', 'You can change this anytime in Settings → Input → “Auto-insert into window”.') }}</div>
       </div>
 
       <!-- 服务比应用旧:应用内更新只换了客户端。不挡操作,可以关掉;同一对版本本次会话不再出现。 -->
-      <div v-if="showVersionBanner" class="perm-banner version-banner" @click="openVersionSection">
-        <span>⚠️ {{ serverMode === 'local'
+      <div v-if="showVersionBanner" class="banner warn clickable" role="button" tabindex="0"
+        @click="openTab('update')" @keydown.enter="openTab('update')">
+        <span class="banner-text">⚠ {{ serverMode === 'local'
           ? t(`本机服务(${olderServicesText})比应用 v${clientVersion} 旧,新功能可能用不了 · 点击更新服务`, `Local services (${olderServicesText}) are older than the app (v${clientVersion}); new features may not work · Click to update them`)
           : t(`远程服务(${olderServicesText})比应用 v${clientVersion} 旧,部分新功能可能用不了 · 点击查看`, `Remote services (${olderServicesText}) are older than the app (v${clientVersion}); some new features may not work · Click for details`) }}</span>
-        <button class="banner-close" @click.stop="dismissVersionBanner" :title="t('这次不再提示', 'Dismiss for this session')">✕</button>
+        <button class="banner-close" @click.stop="dismissVersionBanner" :title="t('这次不再提示', 'Dismiss for this session')" :aria-label="t('这次不再提示', 'Dismiss for this session')">✕</button>
       </div>
 
       <!-- 服务代码有新提交:和上面的版本提示二选一,别叠两条。 -->
-      <div v-if="showCodeBanner" class="perm-banner version-banner" @click="openVersionSection">
-        <span>⬆️ {{ codeBannerText }}</span>
-        <button class="banner-close" @click.stop="dismissCodeBanner" :title="t('这次不再提示', 'Dismiss for this session')">✕</button>
+      <div v-if="showCodeBanner" class="banner info clickable" role="button" tabindex="0"
+        @click="openTab('update')" @keydown.enter="openTab('update')">
+        <span class="banner-text">⬆ {{ codeBannerText }}</span>
+        <button class="banner-close" @click.stop="dismissCodeBanner" :title="t('这次不再提示', 'Dismiss for this session')" :aria-label="t('这次不再提示', 'Dismiss for this session')">✕</button>
       </div>
 
       <!-- Record Button -->
@@ -758,7 +837,7 @@
               {{ copyFeedback ? t('已复制 ✓', 'Copied ✓') : t('📋 复制', '📋 Copy') }}
             </button>
             <button class="r-btn" @click="doAutoInput">{{ t('⌨️ 输入', '⌨️ Insert') }}</button>
-            <button class="r-btn" @click="clearResult">✕</button>
+            <button class="r-btn" @click="clearResult" :title="t('关闭', 'Close')" :aria-label="t('关闭', 'Close')">✕</button>
           </div>
         </div>
       </div>
@@ -798,11 +877,6 @@
 
     <!-- 首次启动向导(F1):盖住整个窗口。什么时候出现见 decideOnboarding。 -->
     <Onboarding v-if="showOnboarding" :hotkey-label="displayHotkey" :manual="onboardingManual" @done="onOnboardingDone" />
-
-    <!-- Footer -->
-    <footer class="footer">
-      <span v-if="build.version" class="footer-text" :title="`build ${build.build_id} · ${build.built_at}`">v{{ build.version }} · {{ buildShort }}</span>
-    </footer>
   </div>
 </template>
 
@@ -812,6 +886,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Onboarding from "./Onboarding.vue";
 import LocalSetup from "./LocalSetup.vue";
+import HelpTip from "./HelpTip.vue";
+import SettingRow from "./SettingRow.vue";
+import ToggleSwitch from "./ToggleSwitch.vue";
+import Icon from "./Icon.vue";
 import { t, applyLanguagePref } from "./i18n";
 
 // ── Types ──
@@ -976,10 +1054,15 @@ const llmModel = ref("");
 const sttLoading = ref(false);
 const llmLoading = ref(false);
 const promptLoading = ref(false);
-const promptStatus = ref("");
+/** 读提示词失败的原因。读成功之前一直显示(那时也不许保存)。 */
+const promptError = ref("");
 /** 提示词框里的内容是不是从服务端读来的。没读到就不许保存:空框直接保存会
  *  把服务端那份覆盖掉(以前打开设置时框是空的,要手点「加载」)。 */
 const promptLoaded = ref(false);
+/** 服务端此刻存着的那份(读到 / 存好 / 恢复默认之后)。框里和它不一样就是「未保存」。
+ *  以前用一行「已保存」「已填入预设,点保存后生效」的状态字,存完之后也一直挂着。 */
+const promptSaved = ref("");
+const promptDirty = computed(() => promptLoaded.value && promptText.value !== promptSaved.value);
 /** 切换 STT 模型时的进度说明(服务端是后台加载,可能要下载几分钟)。 */
 const sttSwitchNote = ref("");
 
@@ -1075,12 +1158,8 @@ async function runPairing(cmd: "get_mobile_pairing" | "enable_mobile_pairing") {
 }
 const loadPairing = () => runPairing("get_mobile_pairing");
 const enablePairing = () => runPairing("enable_mobile_pairing");
-async function copyPairingLink() {
-  if (!pairing.value?.link) return;
-  try {
-    await navigator.clipboard.writeText(pairing.value.link);
-    toast(t("配对链接已复制,发到手机上打开", "Pairing link copied — send it to your phone and open it"), "ok");
-  } catch { toast(t("复制失败", "Copy failed"), "err"); }
+function copyPairingLink() {
+  return copyText(pairing.value?.link ?? "", t("配对链接已复制,发到手机上打开", "Pairing link copied — send it to your phone and open it"));
 }
 
 // 服务器管理
@@ -1112,7 +1191,10 @@ const uiLanguage = ref("auto");
 
 const elapsedMs = ref(0);
 const processingMs = ref(0);
-const toasts = ref<{ id: number; msg: string; type: string }[]>([]);
+/** 一条提示。`key` 是「说的是哪件事」:同一件事的新提示顶掉旧的(连上了就收起「连接断开」);
+ *  `count` 是同一句话连着来了几次,不叠成一摞。 */
+interface Toast { id: number; msg: string; type: string; key?: string; count: number }
+const toasts = ref<Toast[]>([]);
 const audioLevel = ref(0);
 const llmProcessing = ref(false);
 
@@ -1204,8 +1286,12 @@ const updateChannel = ref<UpdateChannel>("stable");
 const currentIsPrerelease = ref(false);
 const channelSaving = ref(false);
 let installStallTimer: ReturnType<typeof setInterval> | null = null;
-const updateStatus = ref("");
-const updateStatusType = ref<"info" | "ok">("info");
+/** 检查 / 安装失败的原因。留着,直到用户点 ✕ 或者再检查一次。 */
+const updateError = ref("");
+/** 安装过程中的进度(后端的 update-progress)。装完就清掉。 */
+const updateProgress = ref("");
+/** 上一次检查成功的时间(HH:MM)。以前「已是最新版本」那行字检查完就一直挂着,还和上面的结论重复。 */
+const updateCheckedAt = ref("");
 const updateChecking = ref(false);
 const updateInstalling = ref(false);
 
@@ -1218,7 +1304,7 @@ const GUI_LOG_CAP = 500;
 const guiLogs = ref<GuiLogEntry[]>([]);
 /** 客户端日志文件路径。日志目录建不出来时为 null。 */
 const guiLogFile = ref<string | null>(null);
-/** 托盘建成了没有。建不成时关闭按钮只是最小化，「关于」里要给出退出口。 */
+/** 托盘建成了没有。建不成时关闭按钮只是最小化，设置的「常规」页里要给出退出口。 */
 const trayOk = ref(true);
 /** 用户选过输出方式没有。读到配置之前当作选过，免得横幅在启动时闪一下。 */
 const outputChoiceMade = ref(true);
@@ -1234,19 +1320,41 @@ function openWizard() {
   showOnboarding.value = true;
 }
 
-// ── 设置面板的标签页 ──
-// 以前是十个 s-section 在一个 400×500 的窗口里一路往下堆，找一个开关要滚三屏。
-// 按「改什么」分页：服务（连哪儿、起停、模型）／常规（日常开关）／权限（macOS）／
-// 日志／关于。权限页只在 macOS 下出现，别的平台连标签都不显示。
-type SettingsTab = "service" | "general" | "perm" | "logs" | "about";
-const tab = ref<SettingsTab>("service");
+// ── 设置面板的分区(左侧导航)──
+// 最早是十个 s-section 在一个 400×500 的窗口里一路往下堆;后来分成五个标签页,可「服务」
+// 一页又堆回了十节(版本更新、服务器、手机、模型、LLM、提示词、词库……),还得滚好几屏。
+// 现在按「要改什么」分八区,竖排在左边(顶部一排放不下八个):
+//   常规(界面语言、自启、隐私、向导、退出)/ 输入(麦克风、快捷键、输出方式)/
+//   识别(模型、识别语言、LLM 后处理、提示词、词库)/ 服务(在哪儿跑、启停、环境)/
+//   手机(只在本地管理模式下)/ 权限(只在 macOS 上)/ 更新(客户端和服务端)/ 日志。
+// Rust 文案里提到的「设置 → 权限」「日志」「服务 → 高级」都对得上这些名字。
+type SettingsTab = "general" | "input" | "recog" | "service" | "phone" | "perm" | "update" | "logs";
+const tab = ref<SettingsTab>("general");
 const visibleTabs = computed(() => [
-  { id: "service" as const, label: t("服务", "Service") },
-  { id: "general" as const, label: t("常规", "General") },
-  ...(perms.value?.is_macos ? [{ id: "perm" as const, label: t("权限", "Permissions") }] : []),
-  { id: "logs" as const, label: t("日志", "Logs") },
-  { id: "about" as const, label: t("关于", "About") },
+  { id: "general" as const, label: t("常规", "General"), icon: "general" },
+  { id: "input" as const, label: t("输入", "Input"), icon: "mic" },
+  { id: "recog" as const, label: t("识别", "Recognition"), icon: "text" },
+  { id: "service" as const, label: t("服务", "Service"), icon: "server" },
+  ...(serverMode.value === "local" ? [{ id: "phone" as const, label: t("手机", "Phone"), icon: "phone" }] : []),
+  ...(perms.value?.is_macos ? [{ id: "perm" as const, label: t("权限", "Permissions"), icon: "shield" }] : []),
+  { id: "update" as const, label: t("更新", "Updates"), icon: "update" },
+  { id: "logs" as const, label: t("日志", "Logs"), icon: "list" },
 ]);
+// 当前分区不再显示(切到远程模式时的「手机」)就回到「服务」——模式就是在那一页切的。
+watch(visibleTabs, tabs => { if (!tabs.some(x => x.id === tab.value)) tab.value = "service"; });
+const settingsContentRef = ref<HTMLElement | null>(null);
+// 换分区时回到顶部:上一页滚到哪儿和这一页没有关系。
+watch(tab, () => { settingsContentRef.value?.scrollTo({ top: 0 }); });
+function openTab(id: SettingsTab) { tab.value = id; showSettings.value = true; }
+/** 左侧导航上的小圆点:这一区有要处理的事。 */
+function navBadge(id: SettingsTab): boolean {
+  if (id === "update") {
+    return !!updateInfo.value?.available || !!versionReport.value?.services_older
+      || (serverMode.value === "local" && (codeStatus.value?.behind ?? 0) > 0);
+  }
+  if (id === "perm") return missingPermLabels.value.length > 0;
+  return false;
+}
 
 // ── 日志来源 ──
 // 客户端自己的日志和两个 Python 服务的输出原本是两个独立的日志框（一个在
@@ -1287,10 +1395,7 @@ function openLog(src: LogSource) { logSource.value = src; tab.value = "logs"; }
 // 三个数字互相打架。现在全部由后端的 get_build_info 供给。
 const build = ref({ version: "", build_id: "", built_at: "" });
 const buildShort = computed(() => build.value.build_id.slice(0, 8) || "—");
-async function copyBuildId() {
-  try { await navigator.clipboard.writeText(build.value.build_id); toast(t("构建 ID 已复制", "Build ID copied"), "ok"); }
-  catch (e) { toast(t(`复制失败: ${e}`, `Copy failed: ${e}`), "err"); }
-}
+function copyBuildId() { return copyText(build.value.build_id, t("构建 ID 已复制", "Build ID copied")); }
 const logBoxRef = ref<HTMLElement | null>(null);
 // 日志框以前绑了 ref 却没人用：刷过一屏之后最新的一行就落在可视区外，
 // 而看日志的时候要的恰恰是最后几行。切来源时也要回到底部。
@@ -1304,6 +1409,33 @@ let timerInterval: ReturnType<typeof setInterval> | null = null;
 let levelInterval: ReturnType<typeof setInterval> | null = null;
 let processingTimerInterval: ReturnType<typeof setInterval> | null = null;
 let toastId = 0;
+
+// 录音计时 / 音量读数 / 「识别中 N 秒」三个计时器。以前起停散在按钮、快捷键事件、转写结果、
+// 取消、出错六处,每处手写一遍 setInterval / clearInterval;先停再起,也不会叠出第二个。
+function startRecordingTimers(onTick?: () => void) {
+  stopRecordingTimers();
+  elapsedMs.value = 0;
+  timerInterval = setInterval(() => { elapsedMs.value += 100; onTick?.(); }, 100);
+  levelInterval = setInterval(async () => {
+    try { audioLevel.value = await invoke<number>("get_audio_level"); } catch {}
+  }, 100);
+}
+function stopRecordingTimers() {
+  if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+  if (levelInterval) { clearInterval(levelInterval); levelInterval = null; }
+}
+function startProcessingTimer() {
+  stopProcessingTimer();
+  processingMs.value = 0;
+  processingTimerInterval = setInterval(() => { processingMs.value += 100; }, 100);
+}
+function stopProcessingTimer() {
+  if (processingTimerInterval) { clearInterval(processingTimerInterval); processingTimerInterval = null; }
+}
+/** 毫秒 → 「3.4s」。 */
+function fmtTenths(ms: number): string {
+  return `${Math.floor(ms / 1000)}.${Math.floor((ms % 1000) / 100)}s`;
+}
 
 // ── Computed ──
 const currentModelName = computed(() => {
@@ -1389,7 +1521,7 @@ function applySttHealth(h: SttHealth) {
   if (h.state === "unreachable") {
     // 之前是连着的才提一句;一直连不上的时候别反复弹。
     if (connected.value && (prev === "ready" || prev === "loading" || prev === "error")) {
-      toast(t("与 STT 服务的连接断开了", "Lost connection to the STT service"), "err");
+      toast(t("与 STT 服务的连接断开了", "Lost connection to the STT service"), "err", true, "conn");
     }
     connected.value = false;
     return;
@@ -1439,16 +1571,8 @@ const displayHotkey = computed(() => formatHotkey(savedHotkey.value || defaultHo
 const hotkeyFieldText = computed(() =>
   hotkeyRecording.value ? hotkeyPreview.value : (hotkeyStr.value ? formatHotkey(hotkeyStr.value) : "")
 );
-const timerText = computed(() => {
-  const s = Math.floor(elapsedMs.value / 1000);
-  const ms = elapsedMs.value % 1000;
-  return `${s}.${String(ms).padStart(3, "0").slice(0, 1)}s`;
-});
-const processingTimerText = computed(() => {
-  const s = Math.floor(processingMs.value / 1000);
-  const ms = processingMs.value % 1000;
-  return `${s}.${String(ms).padStart(3, "0").slice(0, 1)}s`;
-});
+const timerText = computed(() => fmtTenths(elapsedMs.value));
+const processingTimerText = computed(() => fmtTenths(processingMs.value));
 
 const permissionRows = computed(() =>
   PERM_META.map(m => {
@@ -1592,11 +1716,51 @@ function pushGuiLog(entry: GuiLogEntry) {
   guiLogs.value.push(entry);
   if (guiLogs.value.length > GUI_LOG_CAP) guiLogs.value = guiLogs.value.slice(-GUI_LOG_CAP);
 }
-/** `log: false` 用于 Rust 那边已经记过日志的消息（如 app-warning），免得日志页里一条出现两遍。 */
-function toast(msg: string, type = "info", log = true) {
-  const id = ++toastId;
-  toasts.value.push({ id, msg, type });
-  setTimeout(() => { toasts.value = toasts.value.filter(t => t.id !== id); }, 2500);
+// ── 提示消息 ──
+// 以前所有提示一律 2.5 秒后消失:成功的还好,错误的(连接失败、设置没存上、LLM 没做成)
+// 常常一句话还没读完就没了。现在:
+// - 成功 / 普通提示按字数停 2.5–7 秒,鼠标放上去时不走;
+// - 错误一直留着,点 ✕ 才关;同一件事有了新结果(`key` 相同,比如「已连接」之于
+//   「连接断开」)时被顶掉;同一句话连着来只留一条,后面标 ×N;
+// - 最多同时摆 4 条,多了先挤掉最早的非错误提示。
+const TOAST_MAX = 4;
+const toastTimers = new Map<number, ReturnType<typeof setTimeout>>();
+function toastDuration(msg: string) { return Math.min(7000, Math.max(2500, 1500 + msg.length * 60)); }
+function dismissToast(id: number) {
+  const timer = toastTimers.get(id);
+  if (timer) { clearTimeout(timer); toastTimers.delete(id); }
+  toasts.value = toasts.value.filter(x => x.id !== id);
+}
+/** (重新)开始倒计时。错误不倒计时。 */
+function armToast(ts: Toast, ms = toastDuration(ts.msg)) {
+  const old = toastTimers.get(ts.id);
+  if (old) clearTimeout(old);
+  if (ts.type === "err") { toastTimers.delete(ts.id); return; }
+  toastTimers.set(ts.id, setTimeout(() => dismissToast(ts.id), ms));
+}
+/** 鼠标停在提示上时不让它走;移开后再给一小会儿。 */
+function holdToast(ts: Toast) { const timer = toastTimers.get(ts.id); if (timer) { clearTimeout(timer); toastTimers.delete(ts.id); } }
+function releaseToast(ts: Toast) { if (ts.type !== "err" && toasts.value.includes(ts)) armToast(ts, 1500); }
+/**
+ * `log: false` 用于 Rust 那边已经记过日志的消息（如 app-warning），免得日志页里一条出现两遍。
+ * `key`:这条说的是哪件事,同一件事的旧提示(包括没关的错误)被它顶掉。
+ */
+function toast(msg: string, type = "info", log = true, key?: string) {
+  if (key) for (const x of toasts.value.filter(x => x.key === key)) dismissToast(x.id);
+  const same = toasts.value.find(x => x.msg === msg && x.type === type);
+  if (same) {
+    same.count += 1;
+    armToast(same);
+  } else {
+    const ts: Toast = { id: ++toastId, msg, type, key, count: 1 };
+    toasts.value.push(ts);
+    // 拿响应式数组里的那份去倒计时,hold / release 比较的也是它。
+    armToast(toasts.value[toasts.value.length - 1]);
+    while (toasts.value.length > TOAST_MAX) {
+      const victim = toasts.value.find(x => x.type !== "err") ?? toasts.value[0];
+      dismissToast(victim.id);
+    }
+  }
   if (!log) return;
   const prefix = type === "err" ? "[ERROR]" : type === "ok" ? "[OK]" : "[INFO]";
   // 和 Rust 侧的日志行同一个样子（HH:MM:SS [LEVEL] ...），两边混在一个框里才读得顺。
@@ -1631,9 +1795,8 @@ async function openLogDir() {
 /** 版本、构建、系统、连接方式和最近的客户端日志，报问题时直接粘过来。 */
 async function copyDiagnostics() {
   try {
-    const text = await invoke<string>("get_diagnostics");
-    await navigator.clipboard.writeText(text);
-    toast(t("诊断信息已复制，可以直接粘贴到问题反馈里", "Diagnostics copied — paste them into your bug report"), "ok");
+    await copyText(await invoke<string>("get_diagnostics"),
+      t("诊断信息已复制，可以直接粘贴到问题反馈里", "Diagnostics copied — paste them into your bug report"));
   } catch (e) { toast(t(`复制失败: ${e}`, `Copy failed: ${e}`), "err"); }
 }
 async function quitApp() {
@@ -1678,8 +1841,7 @@ watch(historyQuery, () => {
 
 async function transcribeFile() {
   loading.value = true;
-  processingMs.value = 0;
-  processingTimerInterval = setInterval(() => { processingMs.value += 100; }, 100);
+  startProcessingTimer();
   try {
     const r = await invoke<{ file: string; text: string } | null>("pick_and_transcribe_file");
     if (r) {
@@ -1696,7 +1858,7 @@ async function transcribeFile() {
     }
   } catch (e) { toast(`${e}`, "err"); }
   loading.value = false;
-  if (processingTimerInterval) { clearInterval(processingTimerInterval); processingTimerInterval = null; }
+  stopProcessingTimer();
 }
 
 async function addToHistory(text: string, original: string) {
@@ -1820,23 +1982,18 @@ async function startRecord() {
     // false,停录音、识别都归它管。这里再起计时器就没人关了——以前 4 分 30 秒后还会弹
     // 「还剩 30 秒」,5 分钟时调的 stopRecord 又直接返回。
     if (!recording.value) return;
-    elapsedMs.value = 0;
     // 快捷键路径的 5 分钟上限在 Rust 那边(hotkey.rs 的 record_limit_step),按钮路径
     // 以前没有任何上限:鼠标一直按着就一直录。和快捷键保持一致:提前 30 秒提醒,
     // 到点停止并照常识别。
-    timerInterval = setInterval(() => {
-      elapsedMs.value += 100;
+    startRecordingTimers(() => {
       if (elapsedMs.value === BUTTON_RECORD_LIMIT_MS - 30000) toast(t("还剩 30 秒,满 5 分钟会自动停止并识别", "30 seconds left; recording stops and transcribes automatically at 5 minutes"), "info");
       if (elapsedMs.value >= BUTTON_RECORD_LIMIT_MS) {
         toast(t("录音已满 5 分钟,已自动停止并开始识别", "Reached 5 minutes; stopped recording and transcribing now"), "info");
         stopRecord();
       }
-    }, 100);
-    levelInterval = setInterval(async () => {
-      try { audioLevel.value = await invoke<number>("get_audio_level"); } catch {}
-    }, 100);
+    });
   } catch (e) {
-    toast(t(`录音失败: ${e}`, `Recording failed: ${e}`), "err");
+    toast(t(`录音失败: ${e}`, `Recording failed: ${e}`), "err", true, "transcribe");
     recording.value = false;
   } finally {
     pendingStart = null;
@@ -1846,25 +2003,23 @@ async function startRecord() {
 async function stopRecord() {
   if (!recording.value) return;  // already stopped
   recording.value = false;  // set state BEFORE await to block bounces
-  if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
-  if (levelInterval) { clearInterval(levelInterval); levelInterval = null; }
+  stopRecordingTimers();
   loading.value = true;
-  processingMs.value = 0;
-  processingTimerInterval = setInterval(() => { processingMs.value += 100; }, 100);
+  startProcessingTimer();
   try {
     // 点一下就松:start_recording 还没回来,先等它落地(见 pendingStart)。
     // 没开起来的话 startRecord 已经报了错,这里没有东西可停,也不该再发 stop_recording
     // (停一个没开的录音器也会照样走一遍识别,多弹一条提示)。
     if (pendingStart && !(await pendingStart.then(() => true, () => false))) {
       loading.value = false;
-      if (processingTimerInterval) { clearInterval(processingTimerInterval); processingTimerInterval = null; }
+      stopProcessingTimer();
       return;
     }
     await invoke<string>("stop_recording");
   } catch (e) {
     loading.value = false;
-    if (processingTimerInterval) { clearInterval(processingTimerInterval); processingTimerInterval = null; }
-    toast(t(`转录失败: ${e}`, `Transcription failed: ${e}`), "err");
+    stopProcessingTimer();
+    toast(t(`转录失败: ${e}`, `Transcription failed: ${e}`), "err", true, "transcribe");
   }
 }
 
@@ -1920,7 +2075,7 @@ async function reviveHotkey() {
     // 直接返回原因,不用再去日志里找错误行猜。
     await invoke("register_hotkey", { shortcut: key });
     hotkeyProblem.value = "";
-    toast(t("输入监控已授权，快捷键已生效", "Input Monitoring granted; the hotkey is active"), "ok");
+    toast(t("输入监控已授权，快捷键已生效", "Input Monitoring granted; the hotkey is active"), "ok", true, "hotkey");
   } catch (e) { toast(`${e}`, "err"); }
 }
 
@@ -2098,7 +2253,6 @@ function dismissCodeBanner() {
 function dismissVersionBanner() {
   if (versionKey.value && !dismissedVersionKeys.value.includes(versionKey.value)) dismissedVersionKeys.value.push(versionKey.value);
 }
-function openVersionSection() { showSettings.value = true; tab.value = "service"; }
 
 const SVC_STAGE_LABEL: Record<string, () => string> = {
   checking: () => t("检查仓库和服务…", "Checking the repository and services…"),
@@ -2153,7 +2307,7 @@ async function switchBranch(branch: string) {
   if (!branch) return;
   await runServiceUpdate("switch_service_branch", { branch },
     t(`已切换到分支 ${branch}`, `Switched to branch ${branch}`),
-    t("没有切换分支,原因见「服务」页", "The branch wasn't switched; see the Service tab"));
+    t("没有切换分支,原因见「更新」页", "The branch wasn't switched; see the Updates page"));
   // 成功时 runServiceUpdate 已经重新问过「在哪个分支、落后几个提交」;这里只刷新下拉框。
   if (branchList.value) await loadBranches();
 }
@@ -2161,23 +2315,31 @@ async function switchBranch(branch: string) {
 async function updateServices() {
   await runServiceUpdate("update_services", {},
     t("服务已更新", "Services updated"),
-    t("服务没有更新,原因见「服务」页", "Services weren't updated; see the Service tab"));
+    t("服务没有更新,原因见「更新」页", "Services weren't updated; see the Updates page"));
+}
+/** 成功结果在页面上留一会儿就收起(提示里也说过了);失败的留到用户点 ✕ 或者再试一次。 */
+let svcResultTimer: ReturnType<typeof setTimeout> | null = null;
+const SVC_OK_RESULT_MS = 15_000;
+function clearSvcUpdateResult() {
+  if (svcResultTimer) { clearTimeout(svcResultTimer); svcResultTimer = null; }
+  svcUpdateResult.value = null;
 }
 async function runServiceUpdate(command: string, args: Record<string, unknown>, okToast: string, failToast: string) {
   if (svcUpdating.value) return;
   svcUpdating.value = true;
-  svcUpdateResult.value = null;
+  clearSvcUpdateResult();
   svcUpdateStage.value = "checking";
   svcUpdateLine.value = "";
   let ok = false;
   try {
     const msg = await invoke<string>(command, args);
     svcUpdateResult.value = { ok: true, msg };
+    svcResultTimer = setTimeout(clearSvcUpdateResult, SVC_OK_RESULT_MS);
     ok = true;
-    toast(okToast, "ok", false);
+    toast(okToast, "ok", false, "svc-update");
   } catch (e) {
     svcUpdateResult.value = { ok: false, msg: `${e}` };
-    toast(failToast, "err", false);
+    toast(failToast, "err", false, "svc-update");
   } finally {
     svcUpdating.value = false;
     // 成功后服务在重启、重新加载模型,这一刻多半还没答话:丢掉旧结论,别让
@@ -2188,10 +2350,7 @@ async function runServiceUpdate(command: string, args: Record<string, unknown>, 
     if (ok) void checkServiceCode(true);
   }
 }
-async function copySvcUpdateResult() {
-  try { await navigator.clipboard.writeText(svcUpdateResult.value?.msg ?? ""); toast(t("已复制", "Copied"), "ok"); }
-  catch (e) { toast(t(`复制失败: ${e}`, `Copy failed: ${e}`), "err"); }
-}
+function copySvcUpdateResult() { return copyText(svcUpdateResult.value?.msg ?? ""); }
 
 // ── 服务器管理 ──
 async function refreshServers() {
@@ -2256,39 +2415,27 @@ async function connectAfterServerAction(kind: ServerKind) {
   else if (connected.value) await loadModels();
 }
 
-async function startSrv(kind: ServerKind) {
+/** 启动 / 停止 / 重启一个服务:三个按钮以前各抄一遍同样的十行。同一个服务的新结果顶掉旧提示。 */
+async function serverAction(kind: ServerKind, action: "start" | "stop" | "restart") {
+  const failed = {
+    start: (e: unknown) => t(`启动失败: ${e}`, `Start failed: ${e}`),
+    stop: (e: unknown) => t(`停止失败: ${e}`, `Stop failed: ${e}`),
+    restart: (e: unknown) => t(`重启失败: ${e}`, `Restart failed: ${e}`),
+  }[action];
   srvBusy.value = kind;
   try {
-    const msg = await invoke<string>("start_server", { kind });
-    toast(msg, "ok");
-  } catch (e) { toast(t(`启动失败: ${e}`, `Start failed: ${e}`), "err"); }
+    const msg = await invoke<string>(`${action}_server`, { kind });
+    toast(msg, "ok", true, `srv-${kind}`);
+  } catch (e) { toast(failed(e), "err", true, `srv-${kind}`); }
   srvBusy.value = "";
   await refreshServers();
-  // 以前到这里就结束了:面板上写着「运行中」,头部却一直「未连接」,录音按钮
-  // 一直是灰的,除非用户自己回到远程那一栏点「连接」。
-  await connectAfterServerAction(kind);
+  // 起完 / 重启完把连接补上。以前到这里就结束了:面板上写着「运行中」,头部却一直
+  // 「未连接」,录音按钮一直是灰的,除非用户自己回到远程那一栏点「连接」。
+  if (action !== "stop") await connectAfterServerAction(kind);
 }
-
-async function stopSrv(kind: ServerKind) {
-  srvBusy.value = kind;
-  try {
-    const msg = await invoke<string>("stop_server", { kind });
-    toast(msg, "ok");
-  } catch (e) { toast(t(`停止失败: ${e}`, `Stop failed: ${e}`), "err"); }
-  srvBusy.value = "";
-  await refreshServers();
-}
-
-async function restartSrv(kind: ServerKind) {
-  srvBusy.value = kind;
-  try {
-    const msg = await invoke<string>("restart_server", { kind });
-    toast(msg, "ok");
-  } catch (e) { toast(t(`重启失败: ${e}`, `Restart failed: ${e}`), "err"); }
-  srvBusy.value = "";
-  await refreshServers();
-  await connectAfterServerAction(kind);
-}
+const startSrv = (kind: ServerKind) => serverAction(kind, "start");
+const stopSrv = (kind: ServerKind) => serverAction(kind, "stop");
+const restartSrv = (kind: ServerKind) => serverAction(kind, "restart");
 
 /**
  * 端口输入的合法性。返回中文原因,合法时返回 null。
@@ -2377,13 +2524,24 @@ async function runEnvCheck() {
   catch (e) { envReport.value = null; envError.value = t(`体检失败: ${e}`, `Environment check failed: ${e}`); }
   envChecking.value = false;
 }
-async function copyEnvCommand() {
-  if (!envReport.value) return;
-  try { await navigator.clipboard.writeText(envReport.value.setup_command); toast(t("命令已复制，粘贴到终端里运行", "Command copied — paste it into a terminal to run"), "ok"); }
-  catch (e) { toast(t(`复制失败: ${e}`, `Copy failed: ${e}`), "err"); }
+function copyEnvCommand() {
+  return copyText(envReport.value?.setup_command ?? "", t("命令已复制，粘贴到终端里运行", "Command copied — paste it into a terminal to run"));
 }
 // 路径一改,旧报告说的就是另一套环境了,留着只会误导。
 watch([repoPath, pythonPath], () => { envReport.value = null; envError.value = ""; });
+/** 体检结论,一行字放在「Python 环境」那一行。全绿时只有这一行,不再摊开一整张报告。 */
+const envSummary = computed<{ cls: string; text: string } | null>(() => {
+  const r = envReport.value;
+  if (envChecking.value) return { cls: "", text: t("检查中…", "Checking…") };
+  if (!r) return null;
+  if (!r.ok) return { cls: "bad", text: t("有问题", "Problems found") };
+  const warns = r.items.filter(i => i.status === "warn").length;
+  return warns
+    ? { cls: "warn", text: t(`正常 · ${warns} 项注意`, `OK · ${warns} warning(s)`) }
+    : { cls: "ok", text: t("✓ 正常", "✓ OK") };
+});
+/** 要用户处理的那几项(有问题 / 注意);通过的收进「全部检查项」。 */
+const envFlaggedItems = computed(() => envReport.value?.items.filter(i => i.status !== "ok") ?? []);
 
 /** 自动探测仓库 / 解释器。探测不到时把原因说出来，而不是静默无反应。 */
 /** 「本机安装」跑完了:路径 Rust 那边已经写进配置,这里把输入框和面板跟上,再体检一次。 */
@@ -2487,11 +2645,20 @@ async function toggleDistinguishSides() {
     hotkeyProblem.value = "";
     toast(distinguishSides.value
       ? t("已改为区分左右", "Now distinguishing left and right")
-      : t("已改为左右通用", "Now treating left and right the same"), "ok");
-  } catch (e) { toast(t(`快捷键重新注册失败: ${e}`, `Couldn't re-register the hotkey: ${e}`), "err"); }
+      : t("已改为左右通用", "Now treating left and right the same"), "ok", true, "hotkey");
+  } catch (e) { toast(t(`快捷键重新注册失败: ${e}`, `Couldn't re-register the hotkey: ${e}`), "err", true, "hotkey"); }
 }
 type InputMethod = "paste" | "type" | "copy";
 const inputMethod = ref<InputMethod>("paste");
+/** 「输入方式」旁边「?」里的说明:三种都说,用户比较着选。 */
+const inputMethodHelp = computed(() => [
+  t("粘贴:借用剪贴板一次性贴进去,贴完把原来的剪贴板内容还回去。长文本快,不受输入法影响。",
+    "Paste: pastes through the clipboard in one go, then puts your previous clipboard contents back. Fast for long text and unaffected by input methods."),
+  t("模拟打字:逐字模拟键盘。文本里的换行会变成回车 —— 在聊天软件里等于直接发送。只在某个输入框不接受粘贴时用。",
+    "Simulate typing: types character by character. Line breaks become Enter — in chat apps that sends the message. Use it only when a field won't accept paste."),
+  t("只复制:识别结果只放进剪贴板,不碰当前窗口,自己按粘贴。不需要「辅助功能」权限。",
+    "Copy only: only puts the result on the clipboard without touching the current window; paste it yourself. Doesn't need the Accessibility permission."),
+].join("\n"));
 async function onInputMethodChange() {
   const ok = await saveConfigPatch(cfg => { cfg.ui.input_method = inputMethod.value; });
   if (ok) toast({
@@ -2558,8 +2725,8 @@ async function chooseOutput(auto: boolean) {
   autoInputEnabled.value = auto;
   outputChoiceMade.value = true;
   if (auto && perms.value?.is_macos && perms.value.accessibility !== "granted") {
-    toast(t("自动输入需要「辅助功能」权限：第一次输入时会弹出授权，也可以先到 ⚙ → 权限 里授权",
-      "Auto-insert needs the Accessibility permission: you'll be asked the first time, or grant it now in ⚙ → Permissions"), "info");
+    toast(t("自动输入需要「辅助功能」权限：第一次输入时会弹出授权，也可以先到 设置 → 权限 里授权",
+      "Auto-insert needs the Accessibility permission: you'll be asked the first time, or grant it now in Settings → Permissions"), "info");
   } else {
     toast(auto
       ? t("说完会自动输入到光标处", "What you say will be inserted at the cursor")
@@ -2632,13 +2799,13 @@ async function connectLoop() {
     for (;;) {
       let failure = "";
       try {
-        if (await connectOnce()) { toast(t("已连接", "Connected"), "ok"); return; }
+        if (await connectOnce()) { toast(t("已连接", "Connected"), "ok", true, "conn"); return; }
       } catch (e) { failure = `${e}`; }
       // 预算用完才认输。中途每次失败都不吭声:服务还在加载模型是预期内的,
       // 每 2 秒弹一次红字只会把日志面板刷满。
       if (Date.now() >= connectDeadline) {
         // 向导开着时它自己会说服务的状态;新用户还没配服务,这里再弹红字只会吓人。
-        if (!showOnboarding.value) toast(failure ? t(`连接失败: ${failure}`, `Connection failed: ${failure}`) : t("服务器无响应", "Server not responding"), "err");
+        if (!showOnboarding.value) toast(failure ? t(`连接失败: ${failure}`, `Connection failed: ${failure}`) : t("服务器无响应", "Server not responding"), "err", true, "conn");
         return;
       }
       await sleep(CONNECT_RETRY_MS);
@@ -2655,7 +2822,7 @@ async function updateServer() {
   try {
     // `set_server_host` 自己会把地址写进配置并落盘,这里不用再存一遍。
     await invoke("set_server_host", { host, port, token: serverToken.value.trim() });
-  } catch (e) { toast(t(`连接失败: ${e}`, `Connection failed: ${e}`), "err"); return; }
+  } catch (e) { toast(t(`连接失败: ${e}`, `Connection failed: ${e}`), "err", true, "conn"); return; }
   await ensureConnected(0);
 }
 
@@ -2787,14 +2954,14 @@ async function toggleLlm() {
   llmToggling.value = true;
   try {
     const msg = await invoke<string>("set_llm_enabled", { enabled: want });
-    toast(msg || t(`LLM ${want ? '已启用' : '已禁用'}`, `LLM ${want ? "enabled" : "disabled"}`), "ok");
+    toast(msg || t(`LLM ${want ? '已启用' : '已禁用'}`, `LLM ${want ? "enabled" : "disabled"}`), "ok", true, "llm-toggle");
   } catch (e) {
     llmEnabled.value = !want;
     // 「还在加载」不是失败:后端会在后台接着等,好了自动开(llm-enabled-late)。
     // 开头与 lib.rs 的 LLM_STILL_LOADING 一致。
     // lib.rs 的 llm_still_loading():两种语言的开头都认。
     const still = `${e}`.startsWith("LLM 服务还在加载模型") || `${e}`.startsWith("LLM service is still loading the model");
-    toast(`${e}`, still ? "info" : "err");
+    toast(`${e}`, still ? "info" : "err", true, "llm-toggle");
   }
   llmToggling.value = false;
   // 后端在返回成功之前已经等到 LLM 服务能应答了,这时候列表一定拉得到。
@@ -3004,7 +3171,7 @@ async function applyHotkey() {
   } catch (e) {
     // 后端给的是中文原因(哪个键、为什么不行)。以前这里只有一句「更新失败」。
     setHotkeyMsg(`${e}`);
-    toast(t(`快捷键没有更新:${e}`, `Hotkey not updated: ${e}`), "err");
+    toast(t(`快捷键没有更新:${e}`, `Hotkey not updated: ${e}`), "err", true, "hotkey");
     return;
   }
   // 注册成功之后才落盘:注册不了的快捷键存进配置,下次启动就是一个静默失效的快捷键。
@@ -3012,7 +3179,7 @@ async function applyHotkey() {
   hotkeyChanged.value = false;
   setHotkeyMsg("");
   if (await saveConfigPatch(cfg => { cfg.hotkey.key = shortcut; })) {
-    toast(t(`快捷键已更新为 ${formatHotkey(shortcut)}`, `Hotkey set to ${formatHotkey(shortcut)}`), "ok");
+    toast(t(`快捷键已更新为 ${formatHotkey(shortcut)}`, `Hotkey set to ${formatHotkey(shortcut)}`), "ok", true, "hotkey");
   }
 }
 
@@ -3044,11 +3211,12 @@ async function loadPrompt() {
   promptLoading.value = true;
   try {
     promptText.value = await invoke<string>("get_llm_prompt");
+    promptSaved.value = promptText.value;
     promptLoaded.value = true;
-    promptStatus.value = "";
+    promptError.value = "";
   } catch (e) {
     promptLoaded.value = false;
-    promptStatus.value = t(`读取失败:${e}`, `Couldn't load: ${e}`);
+    promptError.value = t(`提示词读取失败:${e}`, `Couldn't load the prompt: ${e}`);
   }
   promptLoading.value = false;
 }
@@ -3056,12 +3224,12 @@ async function savePrompt() {
   if (!promptText.value.trim()) { toast(t("提示词不能为空;想用默认的请点「恢复默认」", "The prompt can't be empty; click Reset to default to use the default one"), "err"); return; }
   promptLoading.value = true;
   try {
-    await invoke("save_llm_prompt", { text: promptText.value });
-    promptStatus.value = t("已保存", "Saved");
-    toast(t("提示词已保存", "Prompt saved"), "ok");
+    const saved = promptText.value;
+    await invoke("save_llm_prompt", { text: saved });
+    promptSaved.value = saved;
+    toast(t("提示词已保存", "Prompt saved"), "ok", true, "prompt");
   } catch (e) {
-    promptStatus.value = t("保存失败", "Save failed");
-    toast(`${e}`, "err");
+    toast(t(`提示词没有保存:${e}`, `The prompt wasn't saved: ${e}`), "err", true, "prompt");
   }
   promptLoading.value = false;
 }
@@ -3497,9 +3665,10 @@ const promptPreset = ref("");
 function applyPromptPreset() {
   const p = PROMPT_PRESETS.find(x => x.id === promptPreset.value);
   if (p) {
+    // 只填进框里,点「保存」才生效;没保存之前「保存」旁边一直标着「未保存」。
     promptText.value = p.text;
     promptLoaded.value = true;  // 框里是完整内容了,允许保存
-    promptStatus.value = t(`已填入「${p.label}」预设,点「保存」后生效`, `Filled in the “${p.label}” preset; click Save to apply it`);
+    toast(t(`已填入「${p.label}」预设,点「保存」后生效`, `Filled in the “${p.label}” preset; click Save to apply it`), "info", false, "prompt");
   }
   promptPreset.value = "";
 }
@@ -3508,10 +3677,11 @@ async function resetPrompt() {
   promptLoading.value = true;
   try {
     promptText.value = await invoke<string>("reset_llm_prompt");
+    promptSaved.value = promptText.value;
     promptLoaded.value = true;
-    promptStatus.value = t("已恢复默认", "Reset to default");
-    toast(t("已恢复默认提示词", "Default prompt restored"), "ok");
-  } catch (e) { toast(`${e}`, "err"); }
+    promptError.value = "";
+    toast(t("已恢复默认提示词", "Default prompt restored"), "ok", true, "prompt");
+  } catch (e) { toast(`${e}`, "err", true, "prompt"); }
   promptLoading.value = false;
 }
 // ── 个人词库(F13)──
@@ -3553,12 +3723,12 @@ async function saveVocabulary() {
   vocabBusy.value = false;
 }
 watch([showSettings, tab, connected], ([open, t, ok]) => {
-  if (open && t === "service" && ok && !vocabLoaded.value) loadVocabulary();
+  if (open && t === "recog" && ok && !vocabLoaded.value) loadVocabulary();
 });
 
-// 进「服务」页、且后处理开着时自动读一次提示词,不用再手点「加载」。
+// 进「识别」页、且后处理开着时自动读一次提示词,不用再手点「加载」。
 watch([showSettings, tab, llmEnabled], ([open, t, on]) => {
-  if (open && t === "service" && on && !promptLoaded.value && !promptLoading.value) loadPrompt();
+  if (open && t === "recog" && on && !promptLoaded.value && !promptLoading.value) loadPrompt();
 });
 
 // ── Update ──
@@ -3583,19 +3753,23 @@ async function onUpdateChannelChange() {
     updateChannel.value = info.channel;
     currentIsPrerelease.value = info.current_is_prerelease;
   } catch (e) {
-    toast(t(`更新通道没能保存: ${e}`, `Couldn't save the update channel: ${e}`), "err");
+    toast(t(`更新通道没能保存: ${e}`, `Couldn't save the update channel: ${e}`), "err", true, "app-update");
     await loadUpdateChannel();
     channelSaving.value = false;
     return;
   }
   channelSaving.value = false;
   updateInfo.value = null;
-  await doCheckUpdate();
+  // 用户自己换的,当作手动检查:查完说一声结果,失败也留在页面上。
+  await doCheckUpdate(true);
 }
-async function doCheckUpdate() {
+/**
+ * 检查客户端更新。`manual`:用户点的(按钮 / 托盘)。只有这时才说「已是最新」、才把失败
+ * 留在页面上;后台每 6 小时那次没结果就不吭声,有新版本照样提示。
+ */
+async function doCheckUpdate(manual = false) {
   updateChecking.value = true;
-  updateStatus.value = t("检查中...", "Checking...");
-  updateStatusType.value = "info";
+  if (manual) updateError.value = "";
   // 10秒超时，防止卡死在"检查中..."
   const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error(t("超时", "timed out"))), 10000));
   try {
@@ -3604,20 +3778,20 @@ async function doCheckUpdate() {
       timeout
     ]) as UpdateInfo;
     updateInfo.value = info;
-    if (info.available) {
-      updateStatus.value = info.is_downgrade
-        ? t(`可以切回正式版 ${info.latest_version}`, `Stable ${info.latest_version} is available`)
-        : t(`发现新版本 ${info.latest_version}`, `New version ${info.latest_version} found`);
-      toast(updateFoundText(info), "ok");
-    }
-    else { updateStatus.value = t("已是最新版本", "You're up to date"); updateStatusType.value = "ok"; }
-  } catch (e) { updateStatus.value = t(`检查失败: ${e}`, `Check failed: ${e}`); }
+    updateCheckedAt.value = new Date().toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
+    updateError.value = "";
+    if (info.available) toast(updateFoundText(info), "ok", true, "app-update");
+    else if (manual) toast(t("已是最新版本", "You're up to date"), "ok", false, "app-update");
+  } catch (e) {
+    if (manual) updateError.value = t(`检查更新失败: ${e}`, `Couldn't check for updates: ${e}`);
+    else console.error("check_update failed:", e);
+  }
   updateChecking.value = false;
 }
 async function doInstallUpdate() {
   updateInstalling.value = true;
-  updateStatus.value = t("正在下载...", "Downloading...");
-  updateStatusType.value = "info";
+  updateError.value = "";
+  updateProgress.value = t("正在下载...", "Downloading...");
   // 原来这里是 120 秒硬超时。Windows 的 NSIS 安装包三四十兆,网络慢一点就会在
   // 下载还好好地进行时弹「下载超时」,而后端其实还在下、下完照样会退出应用 ——
   // 用户看到的是「失败了,然后程序自己关了」。
@@ -3637,17 +3811,19 @@ async function doInstallUpdate() {
   });
   const un = await listen<string>("update-progress", e => {
     lastProgress = Date.now();
-    updateStatus.value = e.payload;
+    updateProgress.value = e.payload;
   });
   try {
     const msg = await Promise.race([
       invoke<string>("install_update"),
       stall
     ]) as string;
-    updateStatus.value = msg;
-    updateStatusType.value = "ok";
-    toast(t("更新已安装，正在重启…", "Update installed, restarting…"), "ok");
-  } catch (e) { updateStatus.value = t(`安装失败: ${e}`, `Install failed: ${e}`); }
+    updateProgress.value = msg;
+    toast(t("更新已安装，正在重启…", "Update installed, restarting…"), "ok", true, "app-update");
+  } catch (e) {
+    updateProgress.value = "";
+    updateError.value = t(`安装失败: ${e}`, `Install failed: ${e}`);
+  }
   finally {
     un();
     if (installStallTimer) { clearInterval(installStallTimer); installStallTimer = null; }
@@ -3678,8 +3854,8 @@ async function copyText(text: string, okMsg?: string): Promise<boolean> {
   if (!text.trim()) return false;
   // 以前不等结果,写剪贴板失败也显示「已复制」。
   try { await navigator.clipboard.writeText(text); }
-  catch (e) { toast(t(`复制失败: ${e}`, `Copy failed: ${e}`), "err"); return false; }
-  toast(okMsg ?? t("已复制", "Copied"), "ok");
+  catch (e) { toast(t(`复制失败: ${e}`, `Copy failed: ${e}`), "err", true, "copy"); return false; }
+  toast(okMsg ?? t("已复制", "Copied"), "ok", true, "copy");
   return true;
 }
 async function insertText(text: string) {
@@ -3754,8 +3930,8 @@ async function revealCrashReport() {
 /** 崩溃摘要 + 版本 / 构建 / 系统,报问题时直接粘。 */
 async function copyCrashInfo() {
   try {
-    await navigator.clipboard.writeText(await invoke<string>("get_crash_report_text"));
-    toast(t("诊断信息已复制，可以直接粘贴到问题反馈里", "Diagnostics copied — paste them into your bug report"), "ok");
+    await copyText(await invoke<string>("get_crash_report_text"),
+      t("诊断信息已复制，可以直接粘贴到问题反馈里", "Diagnostics copied — paste them into your bug report"));
   } catch (e) { toast(t(`复制失败: ${e}`, `Copy failed: ${e}`), "err"); }
 }
 
@@ -3792,9 +3968,9 @@ onMounted(async () => {
   watch(serverMode, () => { versionReport.value = null; void refreshVersions(); });
   void refreshVersions();
   versionTimer = setInterval(refreshVersions, 60_000);
-  // 服务代码:启动后稍等一下(别和拉起服务、加载模型抢),再在打开「服务」页时查(最多 5 分钟一次)。
+  // 服务代码:启动后稍等一下(别和拉起服务、加载模型抢),再在打开「更新」页时查(最多 5 分钟一次)。
   setTimeout(() => void checkServiceCode(), 15_000);
-  watch(() => showSettings.value && tab.value === "service", open => { if (open) void checkServiceCode(); });
+  watch(() => showSettings.value && tab.value === "update", open => { if (open) void checkServiceCode(); });
   watch(serverMode, m => { codeStatus.value = null; if (m === "local") void checkServiceCode(true); });
 
   // 启动时这一次连接**不能 await**：下面还要注册快捷键 / 转录的事件监听，
@@ -3817,11 +3993,7 @@ onMounted(async () => {
   listen("hotkey-press", () => {
     recording.value = true;
     resetResult();
-    elapsedMs.value = 0;
-    timerInterval = setInterval(() => { elapsedMs.value += 100; }, 100);
-    levelInterval = setInterval(async () => {
-      try { audioLevel.value = await invoke<number>("get_audio_level"); } catch {}
-    }, 100);
+    startRecordingTimers();
   });
   listen("hotkey-release", () => {
     // 没在录音就什么都不做。Rust 那边遇到录音失败 / 5 分钟安全超时会先补发一次
@@ -3829,20 +4001,18 @@ onMounted(async () => {
     // 不挡住的话第二次会重新点亮 loading 并起一个永远没人来关的计时器。
     if (!recording.value) return;
     recording.value = false;
-    if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
-    if (levelInterval) { clearInterval(levelInterval); levelInterval = null; }
+    stopRecordingTimers();
     loading.value = true;
-    processingMs.value = 0;
-    processingTimerInterval = setInterval(() => { processingMs.value += 100; }, 100);
+    startProcessingTimer();
   });
   // 打开后处理时 LLM 加载超过 30 秒:后端在后台接着等,这里收结果。
   listen<{ ok: boolean; message: string }>("llm-enabled-late", async e => {
     if (e.payload.ok) {
       llmEnabled.value = true;
-      toast(e.payload.message, "ok");
+      toast(e.payload.message, "ok", true, "llm-toggle");
       await loadLlmModels();
     } else {
-      toast(e.payload.message, "err");
+      toast(e.payload.message, "err", true, "llm-toggle");
     }
     if (serverMode.value === "local") await refreshServers();
   });
@@ -3853,16 +4023,15 @@ onMounted(async () => {
     recording.value = false;
     loading.value = false;
     llmProcessing.value = false;
-    if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
-    if (levelInterval) { clearInterval(levelInterval); levelInterval = null; }
-    if (processingTimerInterval) { clearInterval(processingTimerInterval); processingTimerInterval = null; }
+    stopRecordingTimers();
+    stopProcessingTimer();
     // 后端已经记过日志,toast 不再重复记。
     if (event.payload === "too_short") toast(t("录音太短，没有识别", "Too short to transcribe"), "info", false);
     else toast(t("已取消这一段录音", "Recording discarded"), "info");
   });
   // 托盘菜单里的「检查更新」「设置」。以前前端听着 tray-check-update，却没有任何地方发它。
-  // 检查结果显示在「关于」页，得切过去，不然用户看到的是一个跟更新无关的页面。
-  listen("tray-check-update", () => { showSettings.value = true; tab.value = "about"; doCheckUpdate(); });
+  // 检查结果显示在「更新」页，得切过去，不然用户看到的是一个跟更新无关的页面。
+  listen("tray-check-update", () => { openTab("update"); doCheckUpdate(true); });
   listen("tray-open-settings", () => { showSettings.value = true; });
   listen("tray-open-wizard", openWizard);
   // 从系统设置授权回来时窗口会重新拿到焦点：顺手查一次权限，输入监控刚授权的话
@@ -3883,7 +4052,7 @@ onMounted(async () => {
   listen<string>("transcribe-done", (event) => {
     loading.value = false;
     llmProcessing.value = false;
-    if (processingTimerInterval) { clearInterval(processingTimerInterval); processingTimerInterval = null; }
+    stopProcessingTimer();
     const text = event.payload;
     if (text) {
       const original = pendingOriginal.trim();
@@ -3895,7 +4064,7 @@ onMounted(async () => {
       resultOpen.value = true;
       addToHistory(text, resultOriginal.value);
       // 向导的「试一下」自己会显示结果,这里再弹一条就盖在向导上了。
-      if (!showOnboarding.value) toast(t("识别完成", "Transcription done"), "ok");
+      if (!showOnboarding.value) toast(t("识别完成", "Transcription done"), "ok", true, "transcribe");
       // 自动输入不在这里做:Rust 转写完就自己送出去,做完发 `auto-input`(见下面)。
       // 以前这里用 document.hasFocus() 判断主窗口在不在前台再 invoke —— 开机自启、
       // 主窗口从没显示过时那个 webview 一直以为自己有焦点,每一句都被跳过了。
@@ -3922,9 +4091,9 @@ onMounted(async () => {
     pendingOriginal = "";
     loading.value = false;
     llmProcessing.value = false;
-    if (processingTimerInterval) { clearInterval(processingTimerInterval); processingTimerInterval = null; }
-    if (event.payload === NO_SPEECH) toast(t("没听到声音，请靠近麦克风再说一次", "Didn't hear anything — move closer to the mic and try again"), "info");
-    else toast(t(`失败: ${event.payload}`, `Failed: ${event.payload}`), "err");
+    stopProcessingTimer();
+    if (event.payload === NO_SPEECH) toast(t("没听到声音，请靠近麦克风再说一次", "Didn't hear anything — move closer to the mic and try again"), "info", true, "transcribe");
+    else toast(t(`识别失败: ${event.payload}`, `Transcription failed: ${event.payload}`), "err", true, "transcribe");
   });
 
   // 录音相关的提醒：配置的麦克风不在、改用了默认麦克风；录音中麦克风断开；
@@ -3941,14 +4110,15 @@ onMounted(async () => {
   void loadUpdateChannel();
   try {
     const info = await invoke<UpdateInfo>("check_update");
-    if (info.available) { updateInfo.value = info; toast(updateFoundText(info), "ok"); }
+    if (info.available) { updateInfo.value = info; toast(updateFoundText(info), "ok", true, "app-update"); }
   } catch {}
 });
 
 onUnmounted(() => {
-  if (timerInterval) clearInterval(timerInterval);
-  if (levelInterval) clearInterval(levelInterval);
-  if (processingTimerInterval) clearInterval(processingTimerInterval);
+  stopRecordingTimers();
+  stopProcessingTimer();
+  for (const timer of toastTimers.values()) clearTimeout(timer);
+  if (svcResultTimer) clearTimeout(svcResultTimer);
   if (serverPollTimer) clearInterval(serverPollTimer);
   if (versionTimer) clearInterval(versionTimer);
   if (hotkeyHandler) {
@@ -3965,12 +4135,16 @@ onUnmounted(() => {
   --card: #1a1a24;
   --surface: #22222e;
   --border: #2a2a38;
+  /* 「?」按钮的描边、弹出说明的底色:比卡片亮一档,浮在卡片上分得开。 */
+  --border-strong: #3d3d50;
+  --popover: #272734;
   --green: #4ade80;
   --red: #f87171;
   --yellow: #fbbf24;
   --blue: #60a5fa;
   --text: #e4e4e7;
-  --muted: #71717a;
+  /* 以前是 #71717a,在深色底上对比度只有 4:1 左右,小字读着费劲。 */
+  --muted: #8e8e99;
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Inter", Roboto, sans-serif;
   color: var(--text);
   background: var(--bg);
@@ -3985,6 +4159,8 @@ onUnmounted(() => {
     --card: #ffffff;
     --surface: #efeff2;
     --border: #dcdce2;
+    --border-strong: #c4c4cc;
+    --popover: #ffffff;
     --green: #16a34a;
     --red: #dc2626;
     --yellow: #b45309;
@@ -4001,120 +4177,149 @@ html, body, #app { height: 100%; }
   display: flex; flex-direction: column; height: 100vh;
   overflow: hidden; user-select: none;
 }
+.grow { flex: 1; min-width: 0; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
 
 /* ── Header ── */
-.header { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; background: var(--card); border-bottom: 1px solid var(--border); flex-shrink: 0; }
-.header-left { display: flex; align-items: center; gap: 8px; }
+.header { display: flex; align-items: center; justify-content: space-between; height: 44px; padding: 0 10px 0 14px; background: var(--card); border-bottom: 1px solid var(--border); flex-shrink: 0; }
+.header-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .app-icon { font-size: 1.1rem; }
-.conn-dot { width: 7px; height: 7px; border-radius: 50%; }
+.conn-dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
 .conn-dot.on { background: var(--green); box-shadow: 0 0 6px var(--green); }
 .conn-dot.off { background: var(--red); }
 /* 连接中：黄色 + 呼吸，和「连不上」的死红区分开 */
 .conn-dot.wait { background: var(--yellow); animation: conn-pulse 1.2s ease-in-out infinite; }
 @keyframes conn-pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-.conn-text { font-size: 0.75rem; color: var(--muted); max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.conn-text { font-size: 0.75rem; color: var(--muted); max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .header-right { display: flex; gap: 4px; }
-.header-btn { background: none; border: none; color: var(--muted); font-size: 1rem; cursor: pointer; padding: 4px 8px; border-radius: 6px; transition: all 0.15s; }
+.header-btn { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; background: none; border: none; color: var(--muted); cursor: pointer; border-radius: 6px; transition: all 0.15s; }
 .header-btn:hover { color: var(--text); background: var(--surface); }
 .header-btn.active { color: var(--blue); }
 
-/* ── Toast ── */
-.toast-container { position: fixed; top: 48px; left: 50%; transform: translateX(-50%); z-index: 100; display: flex; flex-direction: column; gap: 6px; }
-.toast { padding: 6px 16px; border-radius: 8px; font-size: 0.72rem; backdrop-filter: blur(8px); animation: toast-in 0.2s ease; }
-.toast.ok { background: rgba(74, 222, 128, 0.15); color: var(--green); border: 1px solid rgba(74, 222, 128, 0.3); }
-.toast.err { background: rgba(248, 113, 113, 0.15); color: var(--red); border: 1px solid rgba(248, 113, 113, 0.3); }
-.toast.info { background: rgba(96, 165, 250, 0.15); color: var(--blue); border: 1px solid rgba(96, 165, 250, 0.3); }
-@keyframes toast-in { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: translateY(0); } }
+/* ── 提示消息 ── */
+/* 底色叠在卡片色上,长一点的错误提示浮在结果框上面也读得清。 */
+.toast-container { position: fixed; top: 50px; left: 50%; transform: translateX(-50%); z-index: 100; display: flex; flex-direction: column; align-items: center; gap: 6px; width: max-content; max-width: calc(100vw - 24px); pointer-events: none; }
+.toast { pointer-events: auto; display: flex; align-items: flex-start; gap: 6px; max-width: 100%; padding: 6px 6px 6px 12px; border-radius: 8px; font-size: 0.72rem; line-height: 1.45; border: 1px solid; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.25); }
+.toast.ok { background: linear-gradient(rgba(74, 222, 128, 0.15), rgba(74, 222, 128, 0.15)), var(--card); color: var(--green); border-color: rgba(74, 222, 128, 0.35); }
+.toast.err { background: linear-gradient(rgba(248, 113, 113, 0.15), rgba(248, 113, 113, 0.15)), var(--card); color: var(--red); border-color: rgba(248, 113, 113, 0.4); }
+.toast.info { background: linear-gradient(rgba(96, 165, 250, 0.15), rgba(96, 165, 250, 0.15)), var(--card); color: var(--blue); border-color: rgba(96, 165, 250, 0.35); }
+.toast-msg { flex: 1; min-width: 0; word-break: break-word; user-select: text; -webkit-user-select: text; }
+.toast-count { font-size: 0.64rem; opacity: 0.8; white-space: nowrap; }
+.toast-close { background: none; border: none; color: inherit; opacity: 0.55; cursor: pointer; font-size: 0.68rem; line-height: 1.45; padding: 0 4px; }
+.toast-close:hover, .toast-close:focus-visible { opacity: 1; }
 .toast-enter-active, .toast-leave-active { transition: all 0.2s; }
 .toast-enter-from, .toast-leave-to { opacity: 0; transform: translateY(-8px); }
 
-/* ── Settings Panel ── */
-.settings-panel { position: absolute; top: 44px; left: 0; right: 0; bottom: 24px; background: var(--bg); z-index: 50; overflow: hidden; display: flex; flex-direction: column; }
-/* 标签栏固定在面板顶部，只有下面的内容区滚动 —— 滚到第三屏还能一键换页。 */
-.tabs { display: flex; flex-shrink: 0; border-bottom: 1px solid var(--border); }
-.tab { flex: 1; background: none; border: none; border-bottom: 2px solid transparent; color: var(--muted); font-size: 0.72rem; padding: 8px 0; cursor: pointer; font-family: inherit; }
-.tab:hover { color: var(--fg); }
-.tab.active { color: var(--blue); border-bottom-color: var(--blue); }
-.settings-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 14px; }
-.about-row { display: flex; justify-content: space-between; align-items: baseline; padding: 3px 0; }
-.about-val { font-size: 0.72rem; color: var(--fg); }
-.about-val.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.66rem; }
-/* 长说明收进折叠块：需要的时候点开，不需要的时候不占三行。 */
-.s-help > summary { font-size: 0.65rem; color: var(--muted); cursor: pointer; margin-top: 6px; }
-.s-help > summary:hover { color: var(--fg); }
+/* ── 设置面板:左边分区导航,右边内容区单独滚动 ── */
+.settings-panel { position: absolute; top: 44px; left: 0; right: 0; bottom: 0; background: var(--bg); z-index: 50; overflow: hidden; display: flex; }
 .slide-enter-active, .slide-leave-active { transition: transform 0.2s ease; }
 .slide-enter-from, .slide-leave-to { transform: translateX(100%); }
 .slide-enter-to, .slide-leave-from { transform: translateX(0); }
 
-.s-section { margin-bottom: 16px; }
-.s-title { font-size: 0.7rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 6px; }
+.side-nav { width: 76px; flex-shrink: 0; display: flex; flex-direction: column; gap: 2px; padding: 6px 4px; background: var(--card); border-right: 1px solid var(--border); overflow-y: auto; }
+.nav-item { position: relative; display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 7px 2px 6px; background: none; border: none; border-radius: 8px; color: var(--muted); cursor: pointer; font-family: inherit; }
+.nav-item:hover { color: var(--text); background: var(--surface); }
+.nav-item.active { color: var(--blue); background: rgba(96, 165, 250, 0.13); }
+.nav-item:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.nav-label { font-size: 0.64rem; line-height: 1.15; text-align: center; max-width: 100%; overflow-wrap: anywhere; }
+/* 这一区有要处理的事(有新版本、缺权限……) */
+.nav-dot { position: absolute; top: 5px; right: 15px; width: 7px; height: 7px; border-radius: 50%; background: var(--yellow); box-shadow: 0 0 0 2px var(--card); }
+.nav-version { margin-top: auto; padding: 6px 2px; background: none; border: none; color: var(--muted); font-size: 0.6rem; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; cursor: pointer; border-radius: 6px; }
+.nav-version:hover { color: var(--text); background: var(--surface); }
+.settings-content { flex: 1; min-width: 0; overflow-y: auto; padding: 12px 12px 18px; }
+
+/* 分组:小标题 + 卡片。卡片里每一行(SettingRow)之间一条细线。 */
+.grp { margin-bottom: 14px; }
+.grp:last-child { margin-bottom: 0; }
+.grp-title { position: relative; display: flex; align-items: center; gap: 6px; min-height: 20px; margin: 0 2px 6px; font-size: 0.66rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+.grp-title > .grow { display: flex; align-items: center; gap: 6px; }
+.grp-title .icon-btn { width: 22px; height: 22px; }
+.dirty { font-size: 0.62rem; font-weight: normal; color: var(--yellow); text-transform: none; letter-spacing: 0; }
+.card { position: relative; background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 3px 10px; }
+.card > .set-row:not(:first-child), .card > .perm-row:not(:first-child), .card > .env-item:not(:first-child) { border-top: 1px solid var(--border); }
+.card > .perm-row { border-bottom: none; }
+.card > .s-textarea, .card > .s-row, .card > .btn-row { margin: 7px 0; }
+
+.set-row { position: relative; display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 6px 0; }
+.set-label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 5px; font-size: 0.78rem; color: var(--text); }
+.set-label label { cursor: pointer; }
+.set-row > .s-select, .set-row > .s-input { flex: 1; min-width: 0; }
+/* 名字一行、控件一行:下拉框里的模型名很长,和名字挤一行会被截得看不出是哪个。 */
+.set-row.stack { flex-wrap: wrap; row-gap: 6px; }
+.set-row.stack > .set-label { flex-basis: 100%; }
+.set-row.stack > :not(.set-label) { flex: 1 1 100%; min-width: 0; }
+/* 开关生效中(本地模式下是在等 LLM 加载模型):换个颜色,别让这几秒看起来像卡死 */
+.set-row.llm-busy .set-label { color: var(--yellow); }
+
+/* 卡片里的一行提示 / 警告 / 错误。错误和警告带 ✕ 的,留到点掉为止。 */
+.card-note { position: relative; display: flex; align-items: flex-start; gap: 6px; padding: 6px 0; font-size: 0.68rem; line-height: 1.5; color: var(--muted); word-break: break-word; }
+.card-note.warn, .card-note.loading { color: var(--yellow); }
+.card-note.err { color: var(--red); }
+.card-note.ok { color: var(--green); }
+.card-note.ask { align-items: center; flex-wrap: wrap; }
+.note-x { flex-shrink: 0; background: none; border: none; color: inherit; opacity: 0.6; cursor: pointer; font-size: 0.7rem; line-height: 1.5; padding: 0 2px; }
+.note-x:hover, .note-x:focus-visible { opacity: 1; }
+.btn-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.btn-row-note { margin-left: auto; font-size: 0.66rem; color: var(--muted); }
+
+/* 长说明收进折叠块:需要的时候点开,不需要的时候不占地方。 */
+details.more > summary { padding: 6px 0; font-size: 0.66rem; color: var(--muted); cursor: pointer; user-select: none; }
+details.more > summary:hover, details.more[open] > summary { color: var(--text); }
+details.more { padding-bottom: 4px; }
+.fold-sum { padding: 9px 0; font-size: 0.74rem; color: var(--text); cursor: pointer; user-select: none; }
+details.fold[open] > .fold-sum { border-bottom: 1px solid var(--border); }
+
+.icon-btn { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; flex-shrink: 0; background: none; border: 1px solid transparent; border-radius: 6px; color: var(--muted); cursor: pointer; }
+.icon-btn:hover:not(:disabled) { color: var(--blue); background: var(--surface); }
+.icon-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+.link-btn { background: none; border: none; padding: 0; color: var(--blue); font-size: 0.64rem; cursor: pointer; white-space: nowrap; font-family: inherit; }
+.link-btn:hover { text-decoration: underline; }
+
+/* 首启向导和本机安装(Onboarding.vue / LocalSetup.vue)也用下面这些 s-* 类,改名前先搜一下。 */
 .s-row { display: flex; align-items: center; gap: 6px; }
-.s-input { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 0.78rem; flex: 1; outline: none; }
+.s-input { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 0.78rem; flex: 1; min-width: 0; outline: none; }
 .s-input:focus { border-color: var(--blue); }
-.s-port { width: 60px; flex: none; }
-.s-btn { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 12px; font-size: 0.72rem; cursor: pointer; white-space: nowrap; }
+.s-port { width: 64px; flex: none; }
+.s-btn { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 10px; font-size: 0.7rem; cursor: pointer; white-space: nowrap; font-family: inherit; }
 .s-btn:hover:not(:disabled) { border-color: var(--blue); color: var(--blue); }
 .s-btn:disabled { opacity: 0.4; cursor: not-allowed; }
-.s-select { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 0.78rem; width: 100%; outline: none; }
-.s-loading { font-size: 0.7rem; color: var(--yellow); margin-top: 4px; }
+.s-btn.primary { background: rgba(96, 165, 250, 0.15); color: var(--blue); border-color: rgba(96, 165, 250, 0.45); }
+.s-btn.danger:hover:not(:disabled) { border-color: var(--red); color: var(--red); }
+.s-select { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 0.78rem; width: 100%; outline: none; font-family: inherit; }
+.s-select:focus { border-color: var(--blue); }
+.s-select.compact { width: auto; max-width: 62%; flex: 0 1 auto; padding: 5px 8px; font-size: 0.74rem; }
 .s-label { font-size: 0.78rem; color: var(--text); }
-/* 开关生效中(本地模式下是在等 LLM 加载模型):换个颜色,别让这几秒看起来像卡死 */
-.s-label.llm-busy { color: var(--yellow); }
 .s-tip { font-size: 0.68rem; color: var(--muted); margin-top: 4px; }
-/* 配对二维码:不管什么主题都得是黑码白底,否则手机扫不出来。 */
-.pair-qr { background: #fff; border-radius: 8px; padding: 6px; width: 200px; height: 200px; margin: 8px auto 0; box-sizing: border-box; }
-.pair-qr svg { width: 100%; height: 100%; display: block; }
-.pair-steps { text-align: center; }
-.lan-label { width: 2.6em; flex-shrink: 0; margin: 0; }
-.lan-value { flex: 1; min-width: 0; font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; }
-.pair-address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.pair-cmd { font-size: 0.66rem; color: var(--muted); word-break: break-all; }
 .s-tip.s-err { color: var(--red); }
-.s-textarea { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-size: 0.75rem; width: 100%; resize: vertical; font-family: inherit; outline: none; }
+.srv-problem { color: var(--yellow); }
+.s-textarea { background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 8px; font-size: 0.75rem; width: 100%; resize: vertical; font-family: inherit; outline: none; user-select: text; -webkit-user-select: text; }
 .s-textarea:focus { border-color: var(--blue); }
 .hotkey-field { cursor: pointer; text-align: center; font-family: monospace; }
 .hotkey-field.recording { border-color: var(--yellow); animation: pulse-border 1s infinite; }
 @keyframes pulse-border { 0%,100% { border-color: var(--yellow); } 50% { border-color: transparent; } }
 
-/* Permissions */
-.perm-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border); }
+/* 配对二维码:不管什么主题都得是黑码白底,否则手机扫不出来。 */
+.pair-qr { background: #fff; border-radius: 8px; padding: 6px; width: 200px; height: 200px; margin: 8px auto 0; box-sizing: border-box; }
+.pair-qr svg { width: 100%; height: 100%; display: block; }
+.pair-steps { text-align: center; }
+.kv-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; }
+.kv-key { width: 2.8em; flex-shrink: 0; font-size: 0.68rem; color: var(--muted); }
+.lan-value { flex: 1; min-width: 0; font-size: 0.72rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: all; }
+.pair-address { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pair-cmd { font-size: 0.66rem; color: var(--muted); word-break: break-all; user-select: text; -webkit-user-select: text; }
+
+/* 状态小标签(服务、权限、环境体检共用) */
+.perm-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--border); }
 .perm-row:last-of-type { border-bottom: none; }
 .perm-info { min-width: 0; }
 .perm-actions { display: flex; gap: 4px; flex-shrink: 0; }
-.perm-head { display: flex; align-items: center; gap: 6px; }
-.perm-state { font-size: 0.65rem; padding: 1px 6px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap; }
+.perm-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.perm-state { font-size: 0.65rem; padding: 1px 6px; border-radius: 999px; border: 1px solid transparent; white-space: nowrap; color: var(--muted); }
 .perm-state.ok { color: var(--green); background: rgba(74, 222, 128, 0.12); border-color: rgba(74, 222, 128, 0.3); }
 .perm-state.warn { color: var(--yellow); background: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.3); }
 .perm-state.bad { color: var(--red); background: rgba(248, 113, 113, 0.12); border-color: rgba(248, 113, 113, 0.3); }
 /* 「外部（未识别）」用的中性色：它不是错误，只是本应用管不着，别拿红色吓人。 */
 .perm-state.muted { color: var(--muted); background: rgba(113, 113, 122, 0.12); border-color: rgba(113, 113, 122, 0.3); }
-.perm-banner { width: 100%; max-width: 360px; background: rgba(251, 191, 36, 0.12); border: 1px solid rgba(251, 191, 36, 0.3); color: var(--yellow); border-radius: 8px; padding: 8px 10px; font-size: 0.7rem; line-height: 1.4; text-align: center; cursor: pointer; }
-.perm-banner:hover { background: rgba(251, 191, 36, 0.2); }
-.version-banner { display: flex; align-items: flex-start; gap: 6px; text-align: left; }
-.version-banner > span { flex: 1; }
-.banner-close { background: none; border: none; color: inherit; cursor: pointer; font-size: 0.75rem; padding: 0 2px; opacity: 0.7; line-height: 1.4; }
-.banner-close:hover { opacity: 1; }
-.svc-commits { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; }
-.svc-version-change { color: var(--text); }
-.svc-note { margin-top: 4px; }
-.svc-note-head { color: var(--text); font-weight: 600; }
-/* 更新记录是 Markdown 原文,照原样显示(保留换行和缩进),可以选中复制;太长就在框里滚。 */
-.svc-note-body { white-space: pre-wrap; word-break: break-word; line-height: 1.5; max-height: 220px; overflow-y: auto; user-select: text; -webkit-user-select: text; }
-.branch-box { margin-top: 6px; }
-.branch-box > summary { cursor: pointer; margin-top: 0; user-select: none; }
-.branch-box[open] > summary { color: var(--text); }
-.svc-line { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.svc-result { white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; }
-.svc-result.svc-ok { color: var(--green); }
-.choice-banner { width: 100%; max-width: 360px; background: rgba(96, 165, 250, 0.1); border: 1px solid rgba(96, 165, 250, 0.3); border-radius: 8px; padding: 8px 10px; text-align: center; }
-.choice-q { font-size: 0.75rem; color: var(--text); }
-.crash-banner { position: relative; width: 100%; max-width: 360px; background: rgba(248, 113, 113, 0.08); border: 1px solid rgba(248, 113, 113, 0.3); border-radius: 8px; padding: 8px 24px 8px 10px; text-align: center; }
-.crash-title { font-size: 0.75rem; color: var(--red); }
-.crash-reason { font-size: 0.68rem; color: var(--text); margin-top: 3px; line-height: 1.4; word-break: break-word; }
-.crash-meta { font-size: 0.62rem; color: var(--muted); margin-top: 2px; }
-.crash-close { position: absolute; top: 4px; right: 6px; background: none; border: none; color: var(--muted); cursor: pointer; font-size: 0.75rem; padding: 2px 4px; }
-.crash-close:hover { color: var(--text); }
-.choice-actions { display: flex; gap: 8px; justify-content: center; margin-top: 6px; }
 
 /* 服务器 */
 .mode-switch { gap: 0; }
@@ -4122,42 +4327,74 @@ html, body, #app { height: 100%; }
 .mode-btn:first-child { border-radius: 6px 0 0 6px; }
 .mode-btn:last-child { border-radius: 0 6px 6px 0; border-left: none; }
 .mode-btn.active { background: rgba(96, 165, 250, 0.15); color: var(--blue); border-color: rgba(96, 165, 250, 0.4); }
-.srv-problem { color: var(--yellow); }
-.env-report { margin-top: 6px; }
-.env-item { padding: 4px 0; border-bottom: 1px solid var(--border); }
-.env-item:last-of-type { border-bottom: none; }
+.env-item { padding: 6px 0; }
 .env-detail { margin-top: 2px; word-break: break-all; }
 .env-cmd { flex: 1; min-width: 0; font-size: 0.65rem; padding: 4px 6px; border-radius: 4px; background: var(--surface); border: 1px solid var(--border); overflow-x: auto; white-space: nowrap; user-select: text; -webkit-user-select: text; }
 
-/* Update */
-.update-info { display: flex; flex-direction: column; gap: 4px; margin-bottom: 6px; }
-.update-new { color: var(--green); font-weight: 600; font-size: 0.85rem; }
-.update-ok { color: var(--muted); font-size: 0.8rem; }
-.update-body { font-size: 0.7rem; color: var(--muted); margin-top: 4px; max-height: 80px; overflow-y: auto; line-height: 1.4; }
+/* 更新 */
+.ver-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 0 6px; }
+.ver-main { font-size: 0.95rem; font-weight: 600; color: var(--text); }
+.ver-sub { font-size: 0.68rem; color: var(--muted); }
+.update-body { font-size: 0.7rem; color: var(--muted); margin: 2px 0 6px; max-height: 96px; overflow-y: auto; line-height: 1.45; white-space: pre-wrap; user-select: text; -webkit-user-select: text; }
+.build-line { display: flex; align-items: center; gap: 8px; margin-top: 4px; padding: 7px 0 5px; border-top: 1px solid var(--border); font-size: 0.64rem; color: var(--muted); }
+.build-line .mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svc-commits { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; line-height: 1.5; }
+.svc-version-change { color: var(--text); }
+.svc-note { margin-top: 4px; }
+.svc-note-head { color: var(--text); font-weight: 600; }
+/* 更新记录是 Markdown 原文,照原样显示(保留换行和缩进),可以选中复制;太长就在框里滚。 */
+.svc-note-body { white-space: pre-wrap; word-break: break-word; line-height: 1.5; max-height: 220px; overflow-y: auto; user-select: text; -webkit-user-select: text; }
+.svc-line { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.svc-result { white-space: pre-wrap; word-break: break-word; user-select: text; -webkit-user-select: text; }
+.svc-result.svc-ok { color: var(--green); }
 
-/* Toggle */
+/* Toggle(首启向导里手写的开关也用它) */
 .toggle { position: relative; display: inline-block; width: 34px; height: 18px; flex-shrink: 0; }
 .toggle input { opacity: 0; width: 0; height: 0; }
 .slider { position: absolute; cursor: pointer; inset: 0; background: var(--surface); border-radius: 18px; transition: 0.2s; border: 1px solid var(--border); }
 .slider::before { content: ""; position: absolute; width: 14px; height: 14px; left: 1px; bottom: 1px; background: var(--muted); border-radius: 50%; transition: 0.2s; }
 .toggle input:checked + .slider { background: rgba(74, 222, 128, 0.2); border-color: var(--green); }
 .toggle input:checked + .slider::before { transform: translateX(16px); background: var(--green); }
+.toggle input:focus-visible + .slider { outline: 2px solid var(--blue); outline-offset: 1px; }
+.toggle input:disabled + .slider { opacity: 0.45; cursor: not-allowed; }
 
 .spinner { width: 20px; height: 20px; border: 2px solid var(--border); border-top-color: var(--green); border-radius: 50%; animation: spin 0.6s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
-.s-btn { padding: 4px 10px; font-size: 0.7rem; }
-
-/* Log box */
-.log-box { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 6px; max-height: 200px; overflow-y: auto; font-size: 0.65rem; font-family: monospace; line-height: 1.5; }
+/* Log box:日志这一区只有它,把高度给满。 */
+.log-box { margin-top: 8px; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 6px; height: calc(100vh - 190px); min-height: 140px; overflow-y: auto; font-size: 0.65rem; font-family: monospace; line-height: 1.5; user-select: text; -webkit-user-select: text; }
+.grp > .btn-row { margin-top: 6px; }
 .log-entry { word-break: break-all; margin-bottom: 2px; }
 .log-entry.err { color: var(--red); }
 .log-entry.warn { color: var(--yellow); }
 .log-entry.ok { color: var(--green); }
 .log-empty { color: var(--muted); font-style: italic; font-size: 0.7rem; padding: 8px; }
+.log-path { word-break: break-all; }
 
 /* ── Main Content ── */
-.main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px; gap: 16px; overflow: hidden; }
+.main { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 16px; gap: 14px; overflow: hidden; }
+
+/* 主界面上的横幅:一种样子,三种颜色。黄 = 有东西没就绪,蓝 = 可以做的事,红 = 出过错。 */
+.banner { width: 100%; max-width: 360px; display: flex; align-items: flex-start; gap: 6px; padding: 8px 10px; border: 1px solid; border-radius: 8px; font-size: 0.7rem; line-height: 1.45; text-align: left; flex-shrink: 0; }
+.banner.warn { background: rgba(251, 191, 36, 0.12); border-color: rgba(251, 191, 36, 0.3); color: var(--yellow); }
+.banner.info { background: rgba(96, 165, 250, 0.1); border-color: rgba(96, 165, 250, 0.3); color: var(--text); }
+.banner.err { background: rgba(248, 113, 113, 0.08); border-color: rgba(248, 113, 113, 0.3); color: var(--text); }
+.banner.err .banner-title { color: var(--red); }
+.banner.clickable { cursor: pointer; }
+.banner.warn.clickable:hover { background: rgba(251, 191, 36, 0.2); }
+.banner.info.clickable:hover { background: rgba(96, 165, 250, 0.16); }
+.banner:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.banner.stack { flex-direction: column; align-items: stretch; gap: 4px; }
+.banner-text { flex: 1; min-width: 0; }
+.banner-head { display: flex; align-items: flex-start; gap: 6px; }
+.banner-head .banner-title { flex: 1; }
+.banner-title { font-size: 0.74rem; }
+.banner-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+.banner-sub { font-size: 0.64rem; color: var(--muted); }
+.banner-close { flex-shrink: 0; background: none; border: none; color: inherit; cursor: pointer; font-size: 0.72rem; padding: 0 2px; opacity: 0.65; line-height: 1.45; }
+.banner-close:hover, .banner-close:focus-visible { opacity: 1; }
+.crash-reason { font-size: 0.68rem; color: var(--text); line-height: 1.4; word-break: break-word; }
+.crash-meta { font-size: 0.62rem; color: var(--muted); }
 
 /* Record */
 .record-area { display: flex; flex-direction: column; align-items: center; gap: 12px; }
@@ -4176,6 +4413,9 @@ html, body, #app { height: 100%; }
 .status-proc { color: var(--yellow); }
 .status-ready { color: var(--muted); }
 .status-off { color: var(--muted); }
+.file-btn { margin-top: 6px; background: none; border: none; color: var(--muted); font-size: 0.68rem; cursor: pointer; }
+.file-btn:hover:not(:disabled) { color: var(--text); text-decoration: underline; }
+.file-btn:disabled { opacity: 0.4; cursor: default; }
 
 /* Audio level */
 .main-level-meter { width: 100%; max-width: 360px; display: flex; justify-content: center; }
@@ -4226,13 +4466,5 @@ html, body, #app { height: 100%; }
 /* Empty */
 .empty-state { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 24px; }
 .empty-icon { font-size: 2.5rem; opacity: 0.3; }
-.wizard-entry { margin-bottom: 10px; padding: 8px 10px; border: 1px dashed var(--border); border-radius: 8px; gap: 8px; }
-.file-btn { margin-top: 6px; background: none; border: none; color: var(--muted); font-size: 0.68rem; cursor: pointer; }
-.file-btn:hover:not(:disabled) { color: var(--text); text-decoration: underline; }
-.file-btn:disabled { opacity: 0.4; cursor: default; }
 .empty-text { font-size: 0.78rem; color: var(--muted); text-align: center; line-height: 1.5; }
-
-/* Footer */
-.footer { display: flex; justify-content: center; padding: 6px; border-top: 1px solid var(--border); flex-shrink: 0; }
-.footer-text { font-size: 0.6rem; color: var(--muted); }
 </style>

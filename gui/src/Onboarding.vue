@@ -182,7 +182,7 @@
             <span class="ob-key">{{ hotkeyLabel }}</span>
             <span class="s-tip" style="margin:0">{{ toggleMode ? t('按一下开始,再按一下结束', 'Press to start, press again to stop') : t('按住说话,松开结束', 'Hold to talk, release to stop') }}</span>
           </div>
-          <div class="s-tip">{{ t('以后可以在 ⚙ 设置 → 常规 里换。', 'You can change it later in ⚙ Settings → General.') }}</div>
+          <div class="s-tip">{{ t('以后可以在 设置 → 输入 里换。', 'You can change it later in Settings → Input.') }}</div>
         </div>
 
         <div class="ob-try">
