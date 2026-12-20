@@ -603,13 +603,24 @@
           <!-- Update -->
           <div class="s-section">
             <div class="s-title">{{ t('软件更新', 'Software update') }}</div>
+            <!-- 更新通道(给帮忙测试的人),和「服务」页的「换分支」对应。规则见 update.rs 的「更新通道」。 -->
+            <div class="about-row">
+              <span class="s-label">{{ t('更新通道', 'Update channel') }}</span>
+              <select class="s-select" style="width:auto" v-model="updateChannel" @change="onUpdateChannelChange" :disabled="updateChecking || updateInstalling || channelSaving">
+                <option value="stable">{{ t('正式版', 'Stable') }}</option>
+                <option value="beta">{{ t('测试版', 'Beta') }}</option>
+              </select>
+            </div>
+            <div v-if="updateChannel === 'beta'" class="s-tip">{{ t('测试版能先用上还没正式发布的改动，但可能不稳定；正式版发布时也会收到。换回「正式版」可以装回最新的正式版。', "Beta builds get changes before they're released and may be unstable; you also get every stable release. Switch back to Stable to reinstall the latest stable release.") }}</div>
+            <div v-else-if="currentIsPrerelease" class="s-tip srv-problem">⚠ {{ t('现在用的是测试版。「检查更新」会提供最新的正式版，它的版本号可能比现在的旧，装上就回到正式版。', 'You are on a beta build. Check for updates offers the latest stable release, which may have a lower version number; installing it takes you back to stable.') }}</div>
             <div v-if="updateInfo" class="update-info">
               <span :class="updateInfo.available ? 'update-new' : 'update-ok'">
-                {{ updateInfo.available ? t(`新版本: ${updateInfo.latest_version}`, `New version: ${updateInfo.latest_version}`) : t('已是最新版本', "You're up to date") }}
+                {{ updateInfo.available ? (updateInfo.is_downgrade ? t(`切回正式版: ${updateInfo.latest_version}`, `Back to stable: ${updateInfo.latest_version}`) : t(`新版本: ${updateInfo.latest_version}`, `New version: ${updateInfo.latest_version}`)) : t('已是最新版本', "You're up to date") }}
               </span>
               <span class="s-tip">{{ t('当前: ', 'Current: ') }}v{{ updateInfo.current_version }}</span>
               <p v-if="updateInfo.body && updateInfo.available" class="update-body">{{ updateInfo.body }}</p>
             </div>
+            <div v-if="updateInfo?.notice" class="s-tip">{{ updateInfo.notice }}</div>
             <div v-if="updateStatus" class="s-tip" :class="{ ok: updateStatusType === 'ok' }">{{ updateStatus }}</div>
             <div class="s-row" style="margin-top:4px">
               <button class="s-btn" @click="doCheckUpdate" :disabled="updateChecking">
@@ -1177,8 +1188,21 @@ const PERM_META: { key: PermissionKey; label: string; desc: string }[] = [
 ];
 
 // Update
-interface UpdateInfo { available: boolean; current_version: string; latest_version: string; body: string; }
+type UpdateChannel = "stable" | "beta";
+/** `check_update` 的返回(见 update.rs 的 `UpdateInfo`)。 */
+interface UpdateInfo {
+  available: boolean; current_version: string; latest_version: string; body: string;
+  channel?: UpdateChannel; is_prerelease?: boolean;
+  /** 提供的是比现在旧的正式版:用着测试版、通道又切回了正式。 */
+  is_downgrade?: boolean;
+  notice?: string;
+}
+/** `get_update_channel` / `set_update_channel` 的返回。 */
+interface ChannelInfo { channel: UpdateChannel; current_version: string; current_is_prerelease: boolean; }
 const updateInfo = ref<UpdateInfo | null>(null);
+const updateChannel = ref<UpdateChannel>("stable");
+const currentIsPrerelease = ref(false);
+const channelSaving = ref(false);
 let installStallTimer: ReturnType<typeof setInterval> | null = null;
 const updateStatus = ref("");
 const updateStatusType = ref<"info" | "ok">("info");
@@ -3538,6 +3562,36 @@ watch([showSettings, tab, llmEnabled], ([open, t, on]) => {
 });
 
 // ── Update ──
+/** 有可装的版本时的提示:切回正式版(版本号更旧)和新版本说法不同。 */
+function updateFoundText(info: UpdateInfo): string {
+  return info.is_downgrade
+    ? t(`可以切回正式版 ${info.latest_version}`, `Stable ${info.latest_version} is available`)
+    : t(`新版本 ${info.latest_version} 可用`, `Version ${info.latest_version} is available`);
+}
+async function loadUpdateChannel() {
+  try {
+    const info = await invoke<ChannelInfo>("get_update_channel");
+    updateChannel.value = info.channel;
+    currentIsPrerelease.value = info.current_is_prerelease;
+  } catch (e) { console.error("get_update_channel failed:", e); }
+}
+/** 换更新通道:存进配置,再按新通道查一次(从测试版切回正式时,这一查就会给出可装回的正式版)。 */
+async function onUpdateChannelChange() {
+  channelSaving.value = true;
+  try {
+    const info = await invoke<ChannelInfo>("set_update_channel", { channel: updateChannel.value });
+    updateChannel.value = info.channel;
+    currentIsPrerelease.value = info.current_is_prerelease;
+  } catch (e) {
+    toast(t(`更新通道没能保存: ${e}`, `Couldn't save the update channel: ${e}`), "err");
+    await loadUpdateChannel();
+    channelSaving.value = false;
+    return;
+  }
+  channelSaving.value = false;
+  updateInfo.value = null;
+  await doCheckUpdate();
+}
 async function doCheckUpdate() {
   updateChecking.value = true;
   updateStatus.value = t("检查中...", "Checking...");
@@ -3551,8 +3605,10 @@ async function doCheckUpdate() {
     ]) as UpdateInfo;
     updateInfo.value = info;
     if (info.available) {
-      updateStatus.value = t(`发现新版本 ${info.latest_version}`, `New version ${info.latest_version} found`);
-      toast(t(`新版本 ${info.latest_version} 可用`, `Version ${info.latest_version} is available`), "ok");
+      updateStatus.value = info.is_downgrade
+        ? t(`可以切回正式版 ${info.latest_version}`, `Stable ${info.latest_version} is available`)
+        : t(`发现新版本 ${info.latest_version}`, `New version ${info.latest_version} found`);
+      toast(updateFoundText(info), "ok");
     }
     else { updateStatus.value = t("已是最新版本", "You're up to date"); updateStatusType.value = "ok"; }
   } catch (e) { updateStatus.value = t(`检查失败: ${e}`, `Check failed: ${e}`); }
@@ -3882,9 +3938,10 @@ onMounted(async () => {
     toast(t(`LLM 后处理没做成，已使用原文：${event.payload}`, `LLM post-processing failed, used the original text: ${event.payload}`), "err"));
 
   // Auto-check for updates (silent)
+  void loadUpdateChannel();
   try {
     const info = await invoke<UpdateInfo>("check_update");
-    if (info.available) { updateInfo.value = info; toast(t(`新版本 ${info.latest_version} 可用`, `Version ${info.latest_version} is available`), "ok"); }
+    if (info.available) { updateInfo.value = info; toast(updateFoundText(info), "ok"); }
   } catch {}
 });
 

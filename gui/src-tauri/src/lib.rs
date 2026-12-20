@@ -1581,16 +1581,59 @@ async fn open_permission_settings(permission: permissions::Permission) -> Result
     permissions::open_settings(permission)
 }
 
+/// 配置里存的更新通道。锁只在这一句里拿,不跨 await。
+fn update_channel(state: &State<'_, AppState>) -> Result<config::UpdateChannel, String> {
+    Ok(state.config.lock().map_err(|e| e.to_string())?.update.channel)
+}
+
+/// 「检查更新」:按配置里的更新通道查(见 `update.rs` 的「更新通道」)。
 #[tauri::command]
-async fn check_update(app: tauri::AppHandle) -> Result<update::UpdateInfo, String> {
-    eprintln!("[update] Checking for updates...");
-    update::check(&app).await
+async fn check_update(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<update::UpdateInfo, String> {
+    let channel = update_channel(&state)?;
+    eprintln!("[update] Checking for updates ({:?})...", channel);
+    update::check(&app, channel).await
 }
 
 #[tauri::command]
-async fn install_update(app: tauri::AppHandle) -> Result<String, String> {
-    eprintln!("[update] Starting install...");
-    update::download_and_install(&app).await
+async fn install_update(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
+    let channel = update_channel(&state)?;
+    eprintln!("[update] Starting install ({:?})...", channel);
+    update::download_and_install(&app, channel).await
+}
+
+/// 当前的客户端更新通道和正在用的版本。
+#[tauri::command]
+async fn get_update_channel(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<update::ChannelInfo, String> {
+    let channel = update_channel(&state)?;
+    Ok(update::channel_info(&app.package_info().version, channel))
+}
+
+/// 换客户端的更新通道(`"stable"` / `"beta"`)并存进配置。只存不查:换完要看有没有
+/// 可装的版本,再调一次 `check_update`。
+#[tauri::command]
+async fn set_update_channel(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    channel: config::UpdateChannel,
+) -> Result<update::ChannelInfo, String> {
+    {
+        let mut cfg = state.config.lock().map_err(|e| e.to_string())?;
+        if cfg.update.channel != channel {
+            // 先存盘、存成了再改内存里的:存不进去时两边都还是原来的通道。
+            let mut next = cfg.clone();
+            next.update.channel = channel;
+            next.save(&app)?;
+            *cfg = next;
+            log_info!("[update] 更新通道换成了 {:?}", channel);
+        }
+    }
+    Ok(update::channel_info(&app.package_info().version, channel))
 }
 
 // ── 本地服务器管理 ──
@@ -2161,6 +2204,8 @@ pub fn run() {
             set_autostart,
             check_update,
             install_update,
+            get_update_channel,
+            set_update_channel,
             get_server_report,
             start_server,
             stop_server,
