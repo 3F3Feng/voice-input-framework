@@ -14,6 +14,40 @@ pub struct VoiceInputConfig {
     pub audio: AudioConfig,
     pub llm: LlmConfig,
     pub _version: String,
+    /// 客户端自己的更新设置(走哪个更新通道)。放在顶层自成一节,不挤进 `ui`。
+    ///
+    /// 老配置没有这一节,读出来是正式通道。这一节读不懂(以后的版本改了形状、
+    /// 或者手改坏了)时也只退回正式通道,**不**让整份配置解析失败——那样
+    /// `load` 会把整个文件挪去 `.corrupt`、全部设置回到出厂值。
+    #[serde(default, deserialize_with = "lenient_or_default")]
+    pub update: UpdateConfig,
+}
+
+/// 读得懂就用,读不懂就用默认值,不报错。只给「读错了也无所谓」的小节用。
+fn lenient_or_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Default,
+{
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// 客户端从哪个更新通道拿新版本。见 `update.rs`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    /// 只装正式版(GitHub 上最新的那个正式 release)。
+    #[default]
+    Stable,
+    /// 也装测试版(pre-release,版本号形如 `2.9.0-beta.1`)。正式版出来时同样跟上。
+    Beta,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UpdateConfig {
+    #[serde(default)]
+    pub channel: UpdateChannel,
 }
 
 /// 服务器来源:由本应用拉起的本地进程,还是连接一个已经在别处跑着的服务。
@@ -358,6 +392,7 @@ impl Default for VoiceInputConfig {
             },
             llm: LlmConfig { enabled: true },
             _version: "2.0".into(),
+            update: UpdateConfig::default(),
         }
     }
 }
@@ -592,6 +627,7 @@ impl VoiceInputConfig {
                 enabled: old.llm.as_ref().and_then(|l| l.enabled).unwrap_or(true),
             },
             _version: "2.0".into(),
+            update: UpdateConfig::default(),
         }
     }
 }
@@ -892,5 +928,51 @@ mod tests {
             serde_json::to_string(&ServerMode::Remote).unwrap(),
             "\"remote\""
         );
+    }
+
+    /// 加更新通道之前写出的配置(没有 `update` 这一节)读出来是正式通道。
+    #[test]
+    fn legacy_config_is_on_the_stable_channel() {
+        let cfg: VoiceInputConfig = serde_json::from_str(LEGACY_CONFIG).unwrap();
+        assert_eq!(cfg.update.channel, UpdateChannel::Stable);
+        assert_eq!(
+            VoiceInputConfig::default().update.channel,
+            UpdateChannel::Stable
+        );
+    }
+
+    #[test]
+    fn update_channel_round_trips_as_snake_case() {
+        let mut cfg = VoiceInputConfig::default();
+        cfg.update.channel = UpdateChannel::Beta;
+        let json = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(json["update"]["channel"], "beta");
+        let back: VoiceInputConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(back.update.channel, UpdateChannel::Beta);
+    }
+
+    /// `update` 这一节读不懂时只退回正式通道,整份配置照样读得出来——否则 `load`
+    /// 会把文件当成损坏的挪走,所有设置回到出厂值。
+    #[test]
+    fn an_unreadable_update_section_falls_back_to_stable_without_losing_the_rest() {
+        for update in [
+            r#"{"channel":"nightly"}"#,
+            r#"{"channel":3}"#,
+            r#""beta""#,
+            "null",
+            "[]",
+        ] {
+            let mut json: serde_json::Value = serde_json::from_str(LEGACY_CONFIG).unwrap();
+            json["update"] = serde_json::from_str(update).unwrap();
+            let cfg: VoiceInputConfig = serde_json::from_value(json)
+                .unwrap_or_else(|e| panic!("update = {update} 让整份配置读不出来: {e}"));
+            assert_eq!(cfg.update.channel, UpdateChannel::Stable, "{update}");
+            assert_eq!(cfg.server.host, "localhost", "{update}");
+        }
+        // 以后的版本在这一节里多加的字段不影响读通道。
+        let mut json: serde_json::Value = serde_json::from_str(LEGACY_CONFIG).unwrap();
+        json["update"] = serde_json::json!({"channel": "beta", "later_field": true});
+        let cfg: VoiceInputConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(cfg.update.channel, UpdateChannel::Beta);
     }
 }
