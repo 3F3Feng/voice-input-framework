@@ -123,7 +123,7 @@ pub fn setup(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                 let _ = app.emit("tray-open-wizard", ());
             }
             "check_update" => {
-                // 检查结果显示在设置面板的「关于」页,窗口藏着的话用户看不到。
+                // 检查结果显示在设置面板的「更新」页,窗口藏着的话用户看不到。
                 crate::show_main_window(app);
                 let _ = app.emit("tray-check-update", ());
             }
