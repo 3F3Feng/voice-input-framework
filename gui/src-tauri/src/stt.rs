@@ -438,13 +438,16 @@ impl SttClient {
 
     /// 松手之后一次性上传、再等结果:老服务端(不支持边录边识别)和边录边传
     /// 半路断掉之后的回退都走这里。
+    ///
+    /// `context`:这次录音的上下文消息(见 [`ContextRx`]),服务端支持才发。
     pub async fn transcribe_stream(
         &self,
         mut chunk_rx: mpsc::UnboundedReceiver<Vec<u8>>,
         language: &str,
+        context: Option<&str>,
         event_tx: Option<mpsc::UnboundedSender<StreamEvent>>,
     ) -> Result<String, String> {
-        let (mut ws, _ready) = self.open_ws().await?;
+        let (mut ws, ready) = self.open_ws().await?;
 
         let lang_msg = serde_json::json!({"type": "config", "language": language});
         SinkExt::send(&mut ws, Message::Text(lang_msg.to_string()))
@@ -456,6 +459,12 @@ impl SttClient {
                     e
                 )
             })?;
+        if let Some(msg) = context.filter(|_| supports_context(&ready)) {
+            // 上下文只是锦上添花:发不出去就当没有,音频照发。
+            if let Err(e) = SinkExt::send(&mut ws, Message::Text(msg.to_string())).await {
+                eprintln!("[stt] Failed to send context: {}", e);
+            }
+        }
 
         let mut chunk_count: u64 = 0;
         let mut byte_count: u64 = 0;
@@ -490,7 +499,9 @@ impl SttClient {
     ///
     /// 老服务端(`ready` 里没有 `incremental`)返回 `Ok(None)` 并关掉连接 —— 它不会
     /// 在录音期间转写,那就和以前一样松手再一次性上传,一点不变。
-    async fn open_live(&self, language: &str) -> Result<Option<WsStream>, String> {
+    ///
+    /// 连上时一并返回服务端收不收上下文(`ready` 里的 `context`)。
+    async fn open_live(&self, language: &str) -> Result<Option<(WsStream, bool)>, String> {
         let (mut ws, ready) = self.open_ws().await?;
         if !supports_incremental(&ready) {
             let _ = tokio::time::timeout(CLOSE_TIMEOUT, ws.close(None)).await;
@@ -506,7 +517,7 @@ impl SttClient {
                     e
                 )
             })?;
-        Ok(Some(ws))
+        Ok(Some((ws, supports_context(&ready))))
     }
 
     // ── HTTP endpoints ──
@@ -755,6 +766,13 @@ fn audio_message(pcm: &[u8]) -> Message {
     Message::Text(serde_json::json!({"type": "audio", "data": b64}).to_string())
 }
 
+/// 服务端收不收上下文:`ready` 里带 `context: true`(服务端 2.13.0 起,
+/// services/dictation_context.py)。老服务端不报就不发 —— 它其实会忽略认不得的消息,
+/// 但用不上的东西没必要传。
+pub fn supports_context(ready: &Value) -> bool {
+    ready["context"].as_bool() == Some(true)
+}
+
 /// 服务端支不支持边录边识别:`ready` 里带 `incremental: true`(services/segmenter.py)。
 /// 老服务端没有这个字段 —— 用户的服务可能是比应用旧的本地代码。
 pub fn supports_incremental(ready: &Value) -> bool {
@@ -932,6 +950,15 @@ async fn send_audio(ws: &mut WsStream, pcm: &[u8]) -> Result<(), String> {
 /// 松手时交给会话的东西:转写进度发到哪儿。
 type FinishSignal = Option<mpsc::UnboundedSender<StreamEvent>>;
 
+/// 这次录音的上下文消息(`{"type":"context",...}`,已经序列化好)以后才到的地方。
+///
+/// 内容由 context.rs 拼(前台应用、窗口标题、最近输进这个窗口的几句),本文件只管在服务端
+/// `ready` 里报了 `context: true` 时把它发出去 —— 不认识它的字段,轻量测试 crate
+/// (gui/stt-logic-tests)也就不用带上 context.rs。给的是 receiver:取前台应用要在主线程上
+/// 做(macOS 走 AppKit),按下那一刻还拿不到;到了就发,松手前没到就不发。
+/// `None`:设置里关了上下文感知;收到 `None`:什么都没取到。
+pub type ContextRx = Option<tokio::sync::oneshot::Receiver<Option<String>>>;
+
 /// 边录边传的一次会话(服务端见 services/segmenter.py)。
 ///
 /// 以前松手才建 WS、一次性上传,服务端收齐再整段转写:说 3 分钟,松手还要等整段
@@ -955,13 +982,14 @@ impl LiveSession {
         stt_url: &str,
         chunk_rx: mpsc::UnboundedReceiver<Vec<u8>>,
         language: &str,
+        context: ContextRx,
     ) -> (Self, impl std::future::Future<Output = ()> + Send + 'static) {
         let (finish_tx, finish_rx) = tokio::sync::oneshot::channel();
         let (done_tx, done_rx) = tokio::sync::oneshot::channel();
         let client = SttClient::new(stt_url);
         let language = language.to_string();
         let task = async move {
-            let result = live_run(client, chunk_rx, language, finish_rx).await;
+            let result = live_run(client, chunk_rx, language, context, finish_rx).await;
             let _ = done_tx.send(result);
         };
         (
@@ -997,6 +1025,7 @@ async fn live_run(
     client: SttClient,
     mut chunk_rx: mpsc::UnboundedReceiver<Vec<u8>>,
     language: String,
+    mut context_rx: ContextRx,
     mut finish_rx: tokio::sync::oneshot::Receiver<FinishSignal>,
 ) -> Result<String, String> {
     // 录到的全部音频。连接中途坏了、或者服务端不支持边录边识别时,松手后靠它重发;
@@ -1005,6 +1034,10 @@ async fn live_run(
     // `audio` 里已经发给服务端的字节数。
     let mut sent = 0usize;
     let mut ws: Option<WsStream> = None;
+    // 上下文消息(到了才有)、当前连接收不收、发过没有。
+    let mut context: Option<String> = None;
+    let mut takes_context = false;
+    let mut context_sent = false;
     // 连接在后台建,不挡录音:服务端连不上时,录音照样开始,松手时再按以前的办法报错。
     let connect = client.open_live(&language);
     tokio::pin!(connect);
@@ -1018,6 +1051,19 @@ async fn live_run(
 
     loop {
         let finishing = finish.is_some();
+        // 上下文先于音频:服务端拿它当第一段的识别上下文,赶在第一段切出来之前到最好。
+        if let (Some(w), Some(msg)) = (ws.as_mut(), context.as_ref()) {
+            if takes_context && !context_sent {
+                context_sent = true;
+                if let Err(e) = send_text(w, msg).await {
+                    eprintln!(
+                        "[stt] live: sending context failed, will resend after stop: {}",
+                        e
+                    );
+                    ws = None;
+                }
+            }
+        }
         if let Some(w) = ws.as_mut() {
             let unsent = audio.len() - sent;
             if unsent >= LIVE_FRAME_BYTES || (finishing && !recording && unsent > 0) {
@@ -1040,13 +1086,18 @@ async fn live_run(
             r = &mut connect, if connecting => {
                 connecting = false;
                 match r {
-                    Ok(Some(w)) => {
+                    Ok(Some((w, ctx))) => {
                         eprintln!("[stt] live: connected, streaming while recording");
                         ws = Some(w);
+                        takes_context = ctx;
                     }
                     Ok(None) => eprintln!("[stt] live: server has no incremental support, uploading after stop"),
                     Err(e) => eprintln!("[stt] live: connect failed, will retry after stop: {}", e),
                 }
+            }
+            c = next_context(&mut context_rx), if context_rx.is_some() => {
+                context_rx = None;
+                context = c;
             }
             chunk = chunk_rx.recv(), if recording => match chunk {
                 Some(c) => {
@@ -1122,10 +1173,36 @@ async fn live_run(
         "[stt] live: uploading {} bytes after stop (fallback)",
         audio.len()
     );
+    if let Some(mut rx) = context_rx.take() {
+        context = rx.try_recv().ok().flatten();
+    }
     let (tx, rx) = mpsc::unbounded_channel();
     for piece in audio.chunks(MAX_AUDIO_FRAME_BYTES) {
         let _ = tx.send(piece.to_vec());
     }
     drop(tx);
-    client.transcribe_stream(rx, &language, event_tx).await
+    client
+        .transcribe_stream(rx, &language, context.as_deref(), event_tx)
+        .await
+}
+
+/// 等上下文消息到。没有要等的就永远不完成(`select!` 里由前置条件关掉这一支)。
+async fn next_context(rx: &mut ContextRx) -> Option<String> {
+    match rx {
+        Some(r) => r.await.ok().flatten(),
+        None => std::future::pending().await,
+    }
+}
+
+async fn send_text(ws: &mut WsStream, text: &str) -> Result<(), String> {
+    match tokio::time::timeout(
+        LIVE_SEND_TIMEOUT,
+        SinkExt::send(ws, Message::Text(text.to_string())),
+    )
+    .await
+    {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(e.to_string()),
+        Err(_) => Err("send timed out".into()),
+    }
 }

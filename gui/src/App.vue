@@ -504,6 +504,15 @@
                 <button class="s-btn" @click="askClearHistory = false">{{ t('保留', 'Keep') }}</button>
               </div>
             </div>
+            <div class="s-row" style="margin-top:6px">
+              <label class="toggle"><input type="checkbox" v-model="contextAwareness" @change="onContextAwarenessToggle" /><span class="slider"></span></label>
+              <span class="s-label">{{ t('上下文感知', 'Context awareness') }}</span>
+            </div>
+            <div class="s-tip">
+              {{ contextAwareness
+                ? t('说话时把当前应用名、窗口标题和最近输进这个窗口的几句发给识别服务,用来判断同音字、人名和术语怎么写。只发给你配置的服务,不翻译你说的英文。', "While you speak, the current app name, window title and the last few lines you dictated into that window go to your speech service to pick the right homophones, names and terms. They go only to the service you configured; English you speak is never translated.")
+                : t('不发任何上下文;记着的最近几句已经忘掉,之后也不再记。', 'No context is sent; the recent lines it remembered are forgotten and no new ones are kept.') }}
+            </div>
           </div>
           </template>
 
@@ -877,7 +886,7 @@ interface VoiceInputConfig {
   // output_choice_made 是后加的，老配置里没有。
   // save_history 是后加的(F16),老配置里没有,Rust 端默认 true。
   // onboarding_done 是后加的(F1),老配置里没有。
-  ui: { start_minimized: boolean; auto_input?: boolean; output_choice_made?: boolean; input_method?: InputMethod; save_history?: boolean; onboarding_done?: boolean; language?: string };
+  ui: { start_minimized: boolean; auto_input?: boolean; output_choice_made?: boolean; input_method?: InputMethod; save_history?: boolean; context_awareness?: boolean; onboarding_done?: boolean; language?: string };
   audio: { device: string | null; language: string };
   llm: { enabled: boolean };
   _version: string;
@@ -941,6 +950,8 @@ const historyTotal = ref(0);
 const historyQuery = ref("");
 const historyClearArmed = ref(false);
 const saveHistory = ref(true);
+/** 上下文感知(Rust 端 context.rs),后加的字段,老配置里没有时默认开。 */
+const contextAwareness = ref(true);
 /** 刚关掉「保存识别历史」,在问已有的要不要删。 */
 const askClearHistory = ref(false);
 /** 与 history.rs 的 HISTORY_CAP 一致,只用于设置页的说明文字。 */
@@ -1716,6 +1727,13 @@ async function onSaveHistoryToggle() {
   if (on) toast(t("之后的识别结果会保存到本机", "New results will be saved on this computer"), "ok");
 }
 
+async function onContextAwarenessToggle() {
+  const on = contextAwareness.value;
+  if (!(await saveConfigPatch(cfg => { cfg.ui.context_awareness = on; }))) {
+    contextAwareness.value = !on;
+  }
+}
+
 const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** 今天的只显示时分;今年的加月日;更早的显示完整日期。 */
 function fmtHistoryTime(ts: number): string {
@@ -2395,6 +2413,7 @@ async function loadConfig() {
     onboardingDone.value = cfg.ui.onboarding_done ?? false;
     inputMethod.value = cfg.ui.input_method ?? "paste";
     saveHistory.value = cfg.ui.save_history ?? true;
+    contextAwareness.value = cfg.ui.context_awareness ?? true;
     selectedDevice.value = cfg.audio.device;
     // 旧配置没有 server.mode / server.local，Rust 端补了默认值；这里仍然
     // 用 ?? 兜一层，免得手改过配置文件时前端直接崩。
