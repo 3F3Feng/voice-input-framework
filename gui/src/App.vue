@@ -564,18 +564,24 @@
               <div class="card">
                 <div class="ver-line">
                   <span class="ver-main">v{{ build.version || updateInfo?.current_version || '—' }}</span>
-                  <span v-if="updateInfo?.available" class="perm-state ok">{{ t(`有新版本 ${updateInfo.latest_version}`, `${updateInfo.latest_version} available`) }}</span>
+                  <span v-if="currentIsPrerelease" class="perm-state warn">{{ t('测试版', 'Beta') }}</span>
+                  <span v-if="updateInfo?.available" class="perm-state ok">{{ updateInfo.is_downgrade
+                    ? t(`可以切回正式版 ${updateInfo.latest_version}`, `Stable ${updateInfo.latest_version} available`)
+                    : t(`有新版本 ${updateInfo.latest_version}`, `${updateInfo.latest_version} available`) }}</span>
                   <span v-else-if="updateCheckedAt" class="ver-sub">{{ t(`已是最新 · ${updateCheckedAt} 检查过`, `Up to date · checked ${updateCheckedAt}`) }}</span>
                   <span class="grow"></span>
                   <button class="s-btn" @click="doCheckUpdate(true)" :disabled="updateChecking || updateInstalling">
                     {{ updateChecking ? t('检查中…', 'Checking…') : t('检查更新', 'Check for updates') }}
                   </button>
                 </div>
+                <div v-if="updateInfo?.notice" class="card-note">{{ updateInfo.notice }}</div>
                 <template v-if="updateInfo?.available">
                   <p v-if="updateInfo.body" class="update-body">{{ updateInfo.body }}</p>
                   <div class="btn-row">
                     <button class="s-btn primary" @click="doInstallUpdate" :disabled="updateInstalling">
-                      {{ updateInstalling ? t('下载中…', 'Downloading…') : t(`下载并安装 ${updateInfo.latest_version}`, `Download and install ${updateInfo.latest_version}`) }}
+                      {{ updateInstalling ? t('下载中…', 'Downloading…')
+                        : updateInfo.is_downgrade ? t(`切回正式版 ${updateInfo.latest_version}`, `Back to stable ${updateInfo.latest_version}`)
+                        : t(`下载并安装 ${updateInfo.latest_version}`, `Download and install ${updateInfo.latest_version}`) }}
                     </button>
                   </div>
                 </template>
@@ -584,7 +590,18 @@
                   <span class="grow">{{ updateError }}</span>
                   <button class="note-x" :aria-label="t('关闭', 'Dismiss')" @click="updateError = ''">✕</button>
                 </div>
-                <!-- 客户端更新通道(稳定版 / 测试版)放在这一行:等「客户端测试通道」的 Tauri 命令定下来再接上。 -->
+                <!-- 更新通道(给帮忙测试的人),和下面服务端的「参与测试:切换分支」对应。规则见 update.rs 的「更新通道」。
+                     换通道只存配置,onUpdateChannelChange 存完再按新通道查一次。 -->
+                <SettingRow :label="t('更新通道', 'Update channel')" label-for="set-update-channel"
+                  :help="t('测试版能先用上还没正式发布的改动，但可能不稳定；正式版发布时也会收到。换回「正式版」可以装回最新的正式版。', 'Beta builds get changes before they\'re released and may be unstable; you also get every stable release. Switch back to Stable to reinstall the latest stable release.')">
+                  <select id="set-update-channel" class="s-select compact" v-model="updateChannel" @change="onUpdateChannelChange"
+                    :disabled="updateChecking || updateInstalling || channelSaving">
+                    <option value="stable">{{ t('正式版', 'Stable') }}</option>
+                    <option value="beta">{{ t('测试版', 'Beta') }}</option>
+                  </select>
+                </SettingRow>
+                <!-- 用着测试版、通道却是正式:「检查更新」给的正式版版本号可能更旧,装上就是降级,得先说清楚。 -->
+                <div v-if="updateChannel === 'stable' && currentIsPrerelease" class="card-note warn">⚠ {{ t('现在用的是测试版。「检查更新」会提供最新的正式版，它的版本号可能比现在的旧，装上就回到正式版。', 'You are on a beta build. Check for updates offers the latest stable release, which may have a lower version number; installing it takes you back to stable.') }}</div>
                 <div class="build-line">
                   <span class="mono grow" :title="build.build_id">{{ t('构建', 'Build') }} {{ buildShort }} · {{ build.built_at }}</span>
                   <button class="link-btn" @click="copyBuildId">{{ t('复制构建 ID', 'Copy build ID') }}</button>
@@ -1253,8 +1270,21 @@ const PERM_META: { key: PermissionKey; label: string; desc: string }[] = [
 ];
 
 // Update
-interface UpdateInfo { available: boolean; current_version: string; latest_version: string; body: string; }
+type UpdateChannel = "stable" | "beta";
+/** `check_update` 的返回(见 update.rs 的 `UpdateInfo`)。 */
+interface UpdateInfo {
+  available: boolean; current_version: string; latest_version: string; body: string;
+  channel?: UpdateChannel; is_prerelease?: boolean;
+  /** 提供的是比现在旧的正式版:用着测试版、通道又切回了正式。 */
+  is_downgrade?: boolean;
+  notice?: string;
+}
+/** `get_update_channel` / `set_update_channel` 的返回。 */
+interface ChannelInfo { channel: UpdateChannel; current_version: string; current_is_prerelease: boolean; }
 const updateInfo = ref<UpdateInfo | null>(null);
+const updateChannel = ref<UpdateChannel>("stable");
+const currentIsPrerelease = ref(false);
+const channelSaving = ref(false);
 let installStallTimer: ReturnType<typeof setInterval> | null = null;
 /** 检查 / 安装失败的原因。留着,直到用户点 ✕ 或者再检查一次。 */
 const updateError = ref("");
@@ -3702,6 +3732,37 @@ watch([showSettings, tab, llmEnabled], ([open, t, on]) => {
 });
 
 // ── Update ──
+/** 有可装的版本时的提示:切回正式版(版本号更旧)和新版本说法不同。 */
+function updateFoundText(info: UpdateInfo): string {
+  return info.is_downgrade
+    ? t(`可以切回正式版 ${info.latest_version}`, `Stable ${info.latest_version} is available`)
+    : t(`新版本 ${info.latest_version} 可用`, `Version ${info.latest_version} is available`);
+}
+async function loadUpdateChannel() {
+  try {
+    const info = await invoke<ChannelInfo>("get_update_channel");
+    updateChannel.value = info.channel;
+    currentIsPrerelease.value = info.current_is_prerelease;
+  } catch (e) { console.error("get_update_channel failed:", e); }
+}
+/** 换更新通道:存进配置,再按新通道查一次(从测试版切回正式时,这一查就会给出可装回的正式版)。 */
+async function onUpdateChannelChange() {
+  channelSaving.value = true;
+  try {
+    const info = await invoke<ChannelInfo>("set_update_channel", { channel: updateChannel.value });
+    updateChannel.value = info.channel;
+    currentIsPrerelease.value = info.current_is_prerelease;
+  } catch (e) {
+    toast(t(`更新通道没能保存: ${e}`, `Couldn't save the update channel: ${e}`), "err", true, "app-update");
+    await loadUpdateChannel();
+    channelSaving.value = false;
+    return;
+  }
+  channelSaving.value = false;
+  updateInfo.value = null;
+  // 用户自己换的,当作手动检查:查完说一声结果,失败也留在页面上。
+  await doCheckUpdate(true);
+}
 /**
  * 检查客户端更新。`manual`:用户点的(按钮 / 托盘)。只有这时才说「已是最新」、才把失败
  * 留在页面上;后台每 6 小时那次没结果就不吭声,有新版本照样提示。
@@ -3719,7 +3780,7 @@ async function doCheckUpdate(manual = false) {
     updateInfo.value = info;
     updateCheckedAt.value = new Date().toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
     updateError.value = "";
-    if (info.available) toast(t(`新版本 ${info.latest_version} 可用`, `Version ${info.latest_version} is available`), "ok", true, "app-update");
+    if (info.available) toast(updateFoundText(info), "ok", true, "app-update");
     else if (manual) toast(t("已是最新版本", "You're up to date"), "ok", false, "app-update");
   } catch (e) {
     if (manual) updateError.value = t(`检查更新失败: ${e}`, `Couldn't check for updates: ${e}`);
@@ -4046,9 +4107,10 @@ onMounted(async () => {
     toast(t(`LLM 后处理没做成，已使用原文：${event.payload}`, `LLM post-processing failed, used the original text: ${event.payload}`), "err"));
 
   // Auto-check for updates (silent)
+  void loadUpdateChannel();
   try {
     const info = await invoke<UpdateInfo>("check_update");
-    if (info.available) { updateInfo.value = info; toast(t(`新版本 ${info.latest_version} 可用`, `Version ${info.latest_version} is available`), "ok"); }
+    if (info.available) { updateInfo.value = info; toast(updateFoundText(info), "ok", true, "app-update"); }
   } catch {}
 });
 

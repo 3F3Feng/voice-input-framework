@@ -208,6 +208,31 @@ git tag v2.2.0 && git push origin v2.2.0
 | 私钥和 `tauri.conf.json` 里的 pubkey 不是一对 | tauri 本身只警告一句就照常出包,签出来的更新包客户端一个都验不过 |
 | 某个平台缺更新产物或签名 | 同上,那个平台的用户会一直更新失败 |
 
+### 测试版(客户端的测试通道)
+
+客户端「设置 → 更新」里可以把更新通道换成「测试版」,对应同一页服务端的「参与测试:切换服务代码的分支」。
+测试版是 GitHub 上的 pre-release,版本号形如 `2.9.0-beta.1`(用**下一个正式版的号**,
+必须比最新正式版大,流水线会核对)。两种出法:
+
+```bash
+# 推测试 tag:打在哪个分支的提交上都行,不用为它改 Cargo.toml(流水线在构建机上写进去)
+git tag v2.9.0-beta.1 <提交> && git push origin v2.9.0-beta.1
+```
+
+或者在 Actions 里手动触发「Build and Release」:选分支,填 `beta_version`,勾 `publish`。
+不勾 `publish` 只构建不发布,用来先验证测试版能不能打包。
+
+流水线做的事(`build-release.yml` 的 `meta` / `release-beta`,规则在 `scripts/release_meta.py`):
+
+- 只出 Tauri 客户端;Windows 只出 NSIS(WiX 不认 `-beta.1` 这种版本号)。签名和正式版同一把。
+- 建 pre-release,**不设为最新 release**——正式通道的更新地址就是 `releases/latest`。
+- 把这次的 `latest.json` 覆盖到固定的 `updater-beta` release(也是 pre-release)里,测试通道的
+  客户端读它。测试通道同时还读正式通道的清单、取版本高的,所以正式版发布时测试通道上的人也会收到,
+  正式版的发版流程不用为测试通道做任何事。
+- 带别的后缀的 tag(比如 `v2.9.0-rc1`)直接失败,不会被当成正式版发出去。
+
+切回正式通道的人,「检查更新」会提供最新正式版(哪怕版本号更旧),点「切回正式版 x.y.z」装回去。
+
 ### 各平台的更新产物
 
 这张表是**在 CI 上真跑了一遍三平台构建、把产物拉下来数出来的**,不是照文档抄的

@@ -18,6 +18,9 @@ tauri-plugin-shell = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-updater = "2"
+# 更新通道的版本比较(`update::should_offer`)。插件的 `version_comparator` 交过来的就是
+# semver::Version,插件和 tauri 本来就依赖它,不新增下载。
+semver = "1"
 # 双开 = 两套全局快捷键监听,按一次录两遍。第二个实例只负责把第一个的窗口叫出来。
 tauri-plugin-single-instance = "2"
 # 托盘「复制最近一条结果」:窗口藏着时 webview 的 navigator.clipboard 不可靠,

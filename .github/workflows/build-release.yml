@@ -4,14 +4,54 @@ on:
   push:
     tags:
       - 'v*'
+  # 手动触发:
+  # - 什么都不填 → 和以前一样,只构建、不发布;
+  # - 填 beta_version → 出客户端测试版。勾了 publish 才发 pre-release、更新测试通道;
+  #   不勾只构建,用来验证测试版能不能打包。
+  # 测试版也可以直接推 tag `v2.9.0-beta.1` 出(打在哪个分支的提交上都行)。
   workflow_dispatch:
+    inputs:
+      beta_version:
+        description: '客户端测试版号,形如 2.9.0-beta.1(要比最新正式版大)。留空 = 只构建,不发布'
+        required: false
+        default: ''
+      publish:
+        description: '发布测试版(建 pre-release、更新测试通道)。不勾只构建'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
+env:
+  # 测试通道的清单放在这个固定的 release 里(它自己是 pre-release,不会变成「最新 release」)。
+  # 客户端读的地址写在 gui/src-tauri/src/update.rs 的 BETA_ENDPOINT,两边由
+  # tests/test_update_channels.py 核对。
+  BETA_CHANNEL_TAG: updater-beta
+
 jobs:
+  # ── 这次出什么:正式版 / 测试版 / 只构建(见 scripts/release_meta.py)──
+  meta:
+    runs-on: ubuntu-latest
+    outputs:
+      channel: ${{ steps.meta.outputs.channel }}
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      publish: ${{ steps.meta.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Decide channel and version
+        id: meta
+        env:
+          INPUT_BETA_VERSION: ${{ inputs.beta_version }}
+          INPUT_PUBLISH: ${{ inputs.publish }}
+        run: python3 scripts/release_meta.py
+
   # ── Python Client (Windows + macOS) ──
+  # 老 Python 客户端只随正式版出;测试版只出 Tauri 客户端。
   build-python-windows:
+    needs: meta
+    if: needs.meta.outputs.channel == 'stable'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -70,6 +110,8 @@ jobs:
           if-no-files-found: error
 
   build-python-macos:
+    needs: meta
+    if: needs.meta.outputs.channel == 'stable'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -127,6 +169,7 @@ jobs:
 
   # ── Tauri GUI Client (Windows + macOS + Linux) ──
   build-tauri:
+    needs: meta
     strategy:
       fail-fast: false
       matrix:
@@ -222,6 +265,28 @@ jobs:
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           security find-identity -v -p codesigning "$keychain"
 
+      # 测试版的版本号来自 tag / 手动填的 beta_version,只在构建机上写进 Cargo.toml,不提交:
+      # 测试分支不用为出一个测试版专门提交一次改版本号。Tauri 从 Cargo.toml 取版本号,
+      # 装好的客户端拿它和更新清单比,所以这一步必须在构建之前。
+      - name: Stamp beta version
+        if: needs.meta.outputs.channel == 'beta'
+        shell: bash
+        env:
+          BETA_VERSION: ${{ needs.meta.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = "gui/src-tauri/Cargo.toml";
+            const want = process.env.BETA_VERSION;
+            const re = /^version = "([^"]*)"/m;
+            const src = fs.readFileSync(path, "utf8");
+            if (!want || !re.test(src)) { console.log("::error::没有测试版号,或 Cargo.toml 里找不到 version"); process.exit(1); }
+            fs.writeFileSync(path, src.replace(re, `version = "${want}"`));
+            const got = fs.readFileSync(path, "utf8").match(re)[1];
+            if (got !== want) { console.log(`::error::Cargo.toml 的版本号是 ${got},不是 ${want}`); process.exit(1); }
+            console.log(`Cargo.toml version = ${got}`);
+          '
+
       - name: Build Tauri app
         working-directory: gui
         # 签名密钥必须传进来。少了它 `createUpdaterArtifacts: true` 会直接让构建
@@ -246,7 +311,18 @@ jobs:
             # 空字符串的 APPLE_SIGNING_IDENTITY 也算「设了」,清掉。
             unset APPLE_SIGNING_IDENTITY
           fi
-          npx tauri build --target ${{ matrix.target }} $verbose 2>&1 | tee build.log
+          bundles=""
+          if [ "${{ needs.meta.outputs.channel }}" = "beta" ]; then
+            # 测试版只出要发的那几种包。`targets: "all"` 在 Windows 上还要出 .msi,而 WiX
+            # 不认 2.9.0-beta.1 这种版本号(预发布段必须是纯数字),整个构建会失败;
+            # .msi / .rpm 在正式版里本来也是出了就丢。正式版这里不加参数,和以前一样。
+            case "${{ matrix.os }}" in
+              windows-latest) bundles="--bundles nsis" ;;
+              ubuntu-latest)  bundles="--bundles deb,appimage" ;;
+              macos-latest)   bundles="--bundles app,dmg" ;;
+            esac
+          fi
+          npx tauri build --target ${{ matrix.target }} $verbose $bundles 2>&1 | tee build.log
 
           # 私钥和配置里的 pubkey 对不上时,tauri 只**警告**一句就照常出包:
           #   "The updater secret key from `TAURI_SIGNING_PRIVATE_KEY` does not
@@ -348,10 +424,12 @@ jobs:
           path: dist/*
 
   # ── Create Release ──
+  # 只发正式版。测试版 tag(v2.9.0-beta.1)走下面的 release-beta:以前它也会走到这里,
+  # 被当成正式版发出去并成为「最新 release」,所有正式通道的用户都会收到这个测试版。
   release:
-    needs: [build-python-windows, build-python-macos, build-tauri]
+    needs: [meta, build-python-windows, build-python-macos, build-tauri]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') && needs.meta.outputs.channel == 'stable'
     steps:
       - uses: actions/checkout@v4
 
@@ -475,7 +553,7 @@ jobs:
             - 跨平台：Windows、macOS、Linux
 
             ### 🔄 自动更新
-            客户端会在启动时检查更新,也可以在「设置 → 关于」里手动检查。
+            客户端会在启动时检查更新,也可以在「设置 → 更新」里手动检查。
             更新包由 minisign 签名,签名验不过就不会安装。
 
             > **macOS 首次安装**:这个 `.dmg` 没有经过 Apple 公证,第一次打开会提示
@@ -492,3 +570,134 @@ jobs:
           files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ── 客户端测试版(pre-release + 测试通道的清单)──
+  #
+  # 测试版一律跑到这里:资产改名、生成 latest.json 这几步不发布时也跑(手动触发、不勾 publish),
+  # 好在真发之前就看出产物齐不齐。只有 publish 为 true 时才建 pre-release、更新测试通道。
+  #
+  # 客户端测试通道读的是 $BETA_CHANNEL_TAG 这个固定 release 里的 latest.json,同时还会读
+  # 正式通道的清单、取版本高的(见 gui/src-tauri/src/update.rs),所以正式版的发布流程不用
+  # 为测试通道做任何事。
+  release-beta:
+    needs: [meta, build-tauri]
+    runs-on: ubuntu-latest
+    if: needs.meta.outputs.channel == 'beta'
+    env:
+      VERSION: ${{ needs.meta.outputs.version }}
+      TAG: ${{ needs.meta.outputs.tag }}
+      PUBLISH: ${{ needs.meta.outputs.publish }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # 同一个版本号只发一次:往已有的 release 里再传一遍,新旧资产会混在一起。
+      - name: Refuse a version that was already released
+        if: env.PUBLISH == 'true'
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "::error::$TAG 已经发过了,换下一个测试版号(beta.N 加一)。"
+            exit 1
+          fi
+
+      - name: Download Tauri artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          pattern: tauri-*
+
+      # 和正式版 release job 里的改名规则一样,只是没有 Python 老客户端。
+      # 不认识的文件直接失败:测试版的产物种类是 build-tauri 用 --bundles 定死的。
+      - name: Rename assets
+        run: |
+          set -euo pipefail
+          cd release-assets
+          find . -mindepth 2 -type f -exec mv -n {} . \;
+          find . -mindepth 1 -type d -exec rm -rf {} + 2>/dev/null || true
+          ren() {
+            mv "$1" "$2"
+            [ -f "$1.sig" ] && mv "$1.sig" "$2.sig"
+            return 0
+          }
+          for f in *; do
+            [ -f "$f" ] || continue
+            case "$f" in
+              *.sig)        continue ;;
+              *.app.tar.gz) ren "$f" "GUI-macOS-${VERSION}-aarch64.app.tar.gz" ;;
+              *.deb)        ren "$f" "GUI-Linux-${VERSION}-x64.deb" ;;
+              *.AppImage)   ren "$f" "GUI-Linux-${VERSION}-x64.AppImage" ;;
+              *.dmg)        ren "$f" "GUI-macOS-${VERSION}-aarch64.dmg" ;;
+              *setup*.exe)  ren "$f" "GUI-Windows-${VERSION}-x64.exe" ;;
+              *) echo "::error::不认识的产物:$f"; exit 1 ;;
+            esac
+          done
+          ls -la
+
+      # 和正式版用同一个脚本:签名缺一个就失败。清单里的下载地址指向这个 pre-release。
+      - name: Generate latest.json for the beta channel
+        env:
+          RELEASE_TAG: ${{ needs.meta.outputs.tag }}
+        run: |
+          python3 scripts/generate_latest_json.py
+          cat release-assets/latest.json
+
+      - name: Create pre-release
+        if: env.PUBLISH == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.meta.outputs.tag }}
+          # 手动触发时 tag 还不存在,建在这次构建的提交上;推 tag 触发时这一项不起作用。
+          target_commitish: ${{ github.sha }}
+          name: ${{ needs.meta.outputs.tag }}(测试版)
+          prerelease: true
+          # 绝不能成为「最新 release」:正式通道的更新地址就是 releases/latest。
+          make_latest: false
+          body: |
+            ## Voice Input 客户端 ${{ needs.meta.outputs.tag }}(测试版)
+
+            给帮忙测试的人用的**测试版**,可能不稳定。构建自提交 `${{ github.sha }}`。
+
+            - **自动收到测试版**:客户端「设置 → 更新」里把更新通道换成「测试版」。
+              之后正式版发布时,测试通道也会收到正式版。
+            - **回到正式版**:把更新通道换回「正式版」,点「检查更新」,再点「切回正式版 x.y.z」。
+
+            | 平台 | 文件 |
+            |------|------|
+            | Windows | `GUI-Windows-${{ needs.meta.outputs.version }}-x64.exe` |
+            | macOS | `GUI-macOS-${{ needs.meta.outputs.version }}-aarch64.dmg` |
+            | Linux | `GUI-Linux-${{ needs.meta.outputs.version }}-x64.deb` / `.AppImage` |
+
+            > **macOS 首次安装**和正式版一样:装进「应用程序」后执行一次
+            > `xattr -dr com.apple.quarantine "/Applications/Voice Input.app"`。
+          files: release-assets/*
+
+      # 测试通道的清单。release 不在就先建一个(pre-release、不设为最新),再覆盖 latest.json。
+      - name: Point the beta channel at this release
+        if: env.PUBLISH == 'true'
+        run: |
+          set -euo pipefail
+          if ! gh release view "$BETA_CHANNEL_TAG" >/dev/null 2>&1; then
+            gh release create "$BETA_CHANNEL_TAG" --prerelease --latest=false \
+              --target "$GITHUB_SHA" \
+              --title "客户端测试通道(更新器用)" \
+              --notes "这个 release 只放客户端测试通道的 latest.json,更新通道选了「测试版」的客户端读它;每发一个测试版,CI 会覆盖一次。不要删,也不要改成正式 release。"
+          fi
+          gh release upload "$BETA_CHANNEL_TAG" release-assets/latest.json --clobber
+          got="$(gh release download "$BETA_CHANNEL_TAG" --pattern latest.json --output - \
+                 | python3 -c 'import json, sys; print(json.load(sys.stdin)["version"])')"
+          [ "$got" = "$VERSION" ] || { echo "::error::测试通道的清单是 $got,不是 $VERSION"; exit 1; }
+          echo "测试通道 → $VERSION"
+
+      # 正式通道读的是 releases/latest。它要是变成了测试版或测试通道那个 release,正式用户
+      # 就会收到测试版——发布之后核对一遍(不发布时也查,只读)。
+      - name: Check the stable channel still points at a stable release
+        run: |
+          set -euo pipefail
+          latest="$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)"
+          echo "最新 release: $latest"
+          case "$latest" in
+            *-*|"$BETA_CHANNEL_TAG")
+              echo "::error::最新 release 变成了 $latest,正式通道的用户会收到它。去 GitHub 上把最新正式版重新设为 Latest。"
+              exit 1 ;;
+          esac
