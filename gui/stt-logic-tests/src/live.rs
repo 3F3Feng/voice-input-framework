@@ -1,5 +1,5 @@
 //! 边录边传(`stt::LiveSession`)对着一个假的 WS 服务端跑:新服务端、老服务端、
-//! 录音中断线、放弃、服务端 ping。服务端的行为按连接序号脚本化。
+//! 录音中断线、放弃、服务端 ping、上下文消息。服务端的行为按连接序号脚本化。
 
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{json, Value};
@@ -22,6 +22,8 @@ struct Script {
     ping: bool,
     /// 收到 end 之后不回结果、直接断开(模拟转写到一半服务被重启)。
     drop_on_end: bool,
+    /// `ready` 里带不带 `context: true`(服务端 2.13.0 起带)。
+    context: bool,
 }
 
 const NEW: Script = Script {
@@ -29,12 +31,14 @@ const NEW: Script = Script {
     drop_after_bytes: None,
     ping: false,
     drop_on_end: false,
+    context: false,
 };
 const OLD: Script = Script {
     incremental: false,
     drop_after_bytes: None,
     ping: false,
     drop_on_end: false,
+    context: false,
 };
 
 /// 服务端看到的事,按发生顺序;测试方也往里记(比如「松手了」),好比较先后。
@@ -61,6 +65,9 @@ async fn fake_server(scripts: Vec<Script>, events: Log) -> String {
                 let mut ready = json!({"type": "ready", "model": "fake"});
                 if script.incremental {
                     ready["incremental"] = json!(true);
+                }
+                if script.context {
+                    ready["context"] = json!(true);
                 }
                 ws.send(Message::Text(ready.to_string())).await.unwrap();
                 if script.ping {
@@ -98,6 +105,10 @@ async fn fake_server(scripts: Vec<Script>, events: Log) -> String {
                             }
                         }
                         "cancel" => log(&events, format!("{conn}:cancel")),
+                        "context" => log(
+                            &events,
+                            format!("{conn}:context before={}", data["before"].as_str().unwrap()),
+                        ),
                         "end" => {
                             log(&events, format!("{conn}:end bytes={bytes}"));
                             if script.drop_on_end {
@@ -147,7 +158,7 @@ async fn new_server_gets_audio_while_recording() {
     let events: Log = Default::default();
     let url = fake_server(vec![NEW], events.clone()).await;
     let (tx, rx) = mpsc::unbounded_channel();
-    let (session, task) = stt::LiveSession::start(&url, rx, "zh");
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", None);
     tokio::spawn(task);
 
     record(&tx, 50).await; // 1 秒
@@ -176,7 +187,7 @@ async fn old_server_is_used_exactly_like_before() {
     let events: Log = Default::default();
     let url = fake_server(vec![OLD], events.clone()).await;
     let (tx, rx) = mpsc::unbounded_channel();
-    let (session, task) = stt::LiveSession::start(&url, rx, "zh");
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", None);
     tokio::spawn(task);
 
     record(&tx, 25).await;
@@ -205,7 +216,7 @@ async fn connection_lost_mid_recording_resends_everything_after_stop() {
     };
     let url = fake_server(vec![broken, NEW], events.clone()).await;
     let (tx, rx) = mpsc::unbounded_channel();
-    let (session, task) = stt::LiveSession::start(&url, rx, "zh");
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", None);
     tokio::spawn(task);
 
     record(&tx, 50).await;
@@ -228,7 +239,7 @@ async fn connection_lost_after_end_resends_once() {
     };
     let url = fake_server(vec![broken, NEW], events.clone()).await;
     let (tx, rx) = mpsc::unbounded_channel();
-    let (session, task) = stt::LiveSession::start(&url, rx, "zh");
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", None);
     tokio::spawn(task);
 
     record(&tx, 25).await;
@@ -244,7 +255,7 @@ async fn cancel_tells_the_server_and_closes() {
     let events: Log = Default::default();
     let url = fake_server(vec![NEW], events.clone()).await;
     let (tx, rx) = mpsc::unbounded_channel();
-    let (session, task) = stt::LiveSession::start(&url, rx, "zh");
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", None);
     let handle = tokio::spawn(task);
 
     record(&tx, 25).await;
@@ -268,7 +279,7 @@ async fn pings_are_answered_while_recording() {
     let events: Log = Default::default();
     let url = fake_server(vec![Script { ping: true, ..NEW }], events.clone()).await;
     let (tx, rx) = mpsc::unbounded_channel();
-    let (session, task) = stt::LiveSession::start(&url, rx, "zh");
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", None);
     tokio::spawn(task);
 
     record(&tx, 25).await;
@@ -288,7 +299,7 @@ async fn unreachable_server_does_not_block_recording_and_reports_after_stop() {
         l.local_addr().unwrap().port()
     };
     let (tx, rx) = mpsc::unbounded_channel();
-    let (session, task) = stt::LiveSession::start(&format!("http://127.0.0.1:{port}"), rx, "zh");
+    let (session, task) = stt::LiveSession::start(&format!("http://127.0.0.1:{port}"), rx, "zh", None);
     tokio::spawn(task);
     record(&tx, 10).await;
     drop(tx);
@@ -303,13 +314,125 @@ async fn instant_release_does_not_hang() {
     let events: Log = Default::default();
     let url = fake_server(vec![NEW], events.clone()).await;
     let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
-    let (session, task) = stt::LiveSession::start(&url, rx, "zh");
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", None);
     tokio::spawn(task);
     drop(tx);
     let text = tokio::time::timeout(Duration::from_secs(5), session.finish(None))
         .await
         .expect("不能卡住");
     assert_eq!(text.unwrap(), "收到 0 字节");
+}
+
+/// 上下文消息(lib.rs 里由 context.rs 拼好)。
+fn context_message(before: &str) -> String {
+    json!({"type": "context", "before": before, "source": "history"}).to_string()
+}
+
+#[tokio::test]
+async fn context_goes_out_before_the_audio_when_the_server_takes_it() {
+    let events: Log = Default::default();
+    let url = fake_server(vec![Script { context: true, ..NEW }], events.clone()).await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (ctx_tx, ctx_rx) = tokio::sync::oneshot::channel();
+    ctx_tx.send(Some(context_message("这个游戏最近延迟特别高。"))).unwrap();
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", Some(ctx_rx));
+    tokio::spawn(task);
+
+    record(&tx, 25).await;
+    drop(tx);
+    session.finish(None).await.unwrap();
+
+    let ev = events_of(&events);
+    assert_eq!(ev[0], "0:config incremental=true");
+    assert_eq!(ev[1], "0:context before=这个游戏最近延迟特别高。", "{ev:?}");
+    assert!(position(&ev, "0:audio").unwrap() > 1);
+    assert_eq!(ev.iter().filter(|e| e.contains(":context")).count(), 1);
+}
+
+#[tokio::test]
+async fn context_that_arrives_while_recording_is_still_sent() {
+    // 主线程忙的时候上下文晚到:到了就发,在 end 之前。
+    let events: Log = Default::default();
+    let url = fake_server(vec![Script { context: true, ..NEW }], events.clone()).await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (ctx_tx, ctx_rx) = tokio::sync::oneshot::channel();
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", Some(ctx_rx));
+    tokio::spawn(task);
+
+    record(&tx, 25).await;
+    ctx_tx.send(Some(context_message("前文"))).unwrap();
+    record(&tx, 25).await;
+    drop(tx);
+    session.finish(None).await.unwrap();
+
+    let ev = events_of(&events);
+    let ctx = position(&ev, "0:context before=前文").expect("上下文要发出去");
+    assert!(ctx < position(&ev, "0:end").unwrap());
+}
+
+#[tokio::test]
+async fn context_is_not_sent_to_servers_that_do_not_take_it() {
+    let events: Log = Default::default();
+    let url = fake_server(vec![NEW], events.clone()).await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (ctx_tx, ctx_rx) = tokio::sync::oneshot::channel();
+    ctx_tx.send(Some(context_message("前文"))).unwrap();
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", Some(ctx_rx));
+    tokio::spawn(task);
+
+    record(&tx, 25).await;
+    drop(tx);
+    assert_eq!(session.finish(None).await.unwrap(), "收到 16000 字节");
+    assert!(!events_of(&events).iter().any(|e| e.contains(":context")));
+}
+
+#[tokio::test]
+async fn nothing_captured_sends_no_context() {
+    let events: Log = Default::default();
+    let url = fake_server(vec![Script { context: true, ..NEW }], events.clone()).await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (ctx_tx, ctx_rx) = tokio::sync::oneshot::channel();
+    ctx_tx.send(None).unwrap();
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", Some(ctx_rx));
+    tokio::spawn(task);
+
+    record(&tx, 10).await;
+    drop(tx);
+    session.finish(None).await.unwrap();
+    assert!(!events_of(&events).iter().any(|e| e.contains(":context")));
+}
+
+#[tokio::test]
+async fn context_is_sent_again_on_the_fallback_upload() {
+    // 录音中断线,松手后换一条连接重发整段:上下文也要跟着重发。
+    let events: Log = Default::default();
+    let broken = Script {
+        drop_after_bytes: Some(10_000),
+        context: true,
+        ..NEW
+    };
+    let url = fake_server(vec![broken, Script { context: true, ..NEW }], events.clone()).await;
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (ctx_tx, ctx_rx) = tokio::sync::oneshot::channel();
+    ctx_tx.send(Some(context_message("前文"))).unwrap();
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", Some(ctx_rx));
+    tokio::spawn(task);
+
+    record(&tx, 50).await;
+    drop(tx);
+    assert_eq!(session.finish(None).await.unwrap(), "收到 32000 字节");
+    let ev = events_of(&events);
+    assert!(ev.iter().any(|e| e == "0:context before=前文"), "{ev:?}");
+    let cfg = position(&ev, "1:config").unwrap();
+    let ctx = position(&ev, "1:context before=前文").expect("回退的那条连接也要发上下文");
+    assert!(cfg < ctx && ctx < position(&ev, "1:audio").unwrap());
+}
+
+#[test]
+fn context_is_only_sent_when_advertised() {
+    assert!(stt::supports_context(&json!({"type": "ready", "context": true})));
+    assert!(!stt::supports_context(&json!({"type": "ready"})));
+    assert!(!stt::supports_context(&json!({"type": "ready", "context": "yes"})));
 }
 
 #[test]
@@ -336,7 +459,7 @@ async fn live_e2e_against_real_server() {
     let data_at = wav.windows(4).position(|w| w == b"data").unwrap() + 8;
     let pcm = &wav[data_at..];
     let (tx, rx) = mpsc::unbounded_channel();
-    let (session, task) = stt::LiveSession::start(&url, rx, "zh");
+    let (session, task) = stt::LiveSession::start(&url, rx, "zh", None);
     tokio::spawn(task);
     let started = tokio::time::Instant::now();
     // 每 32 ms 一块(512 个采样),和 cpal 回调的粒度差不多

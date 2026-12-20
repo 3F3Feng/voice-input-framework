@@ -44,8 +44,10 @@
 ## 一次听写的过程
 
 1. 用户按下快捷键。客户端开始录音，同时建立 `/ws/stream` 连接。
-2. 服务端回 `ready`（带 `incremental: true` 表示支持边录边转写）。客户端发 `config`（语言、要不要
-   后处理、要不要分段），服务端回 `config_ack`。
+2. 服务端回 `ready`（带 `incremental: true` 表示支持边录边转写，`context: true` 表示收上下文）。客户端发
+   `config`（语言、要不要后处理、要不要分段），服务端回 `config_ack`。开着上下文感知时客户端再发一条
+   `context`（光标前后的文字、应用名、窗口标题），识别和整理都拿它判断同音字、人名和术语怎么写
+   （[context-and-alternatives.md](context-and-alternatives.md)）。
 3. 客户端一边录一边发 `audio`。服务端每攒够 18–28 秒就在能量最低的地方切一刀，先把这一段识别出来
    （`services/segmenter.py`），回一条 `segment`。
 4. 用户松手，客户端发 `end`。服务端只需要再识别最后一段，回 `stt_result`（识别的原文）。

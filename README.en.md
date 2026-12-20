@@ -257,6 +257,7 @@ The detailed documents are currently in Chinese only.
 | Build a signed client on macOS; how releases are signed | [docs/macos-signed-build.md](docs/macos-signed-build.md) |
 | Manually verify the real app before a release | [docs/rust-client-verification.md](docs/rust-client-verification.md) |
 | Know what is planned next | [docs/ROADMAP.md](docs/ROADMAP.md) |
+| See the design and progress of context awareness and word alternatives | [docs/context-and-alternatives.md](docs/context-and-alternatives.md) (Chinese) |
 | Read the UX review and what is still unverified on real hardware | [docs/UX_REVIEW.md](docs/UX_REVIEW.md) |
 | Look up the August 2026 architecture review (historical) | [docs/ARCHITECTURE_REVIEW.md](docs/ARCHITECTURE_REVIEW.md) |
 

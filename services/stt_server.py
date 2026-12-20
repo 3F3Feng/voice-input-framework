@@ -40,6 +40,7 @@ from fastapi.responses import JSONResponse
 
 from services.diarize_engine import DIARIZE_ENABLED, DiarizationEngine
 from services import model_catalog, segmenter, spoken_numbers, vocabulary
+from services.dictation_context import DictationContext
 from services.audio_io import UnsupportedAudio, decode_to_pcm16k
 from services.stt_engine import (
     HealthStatus,
@@ -276,8 +277,10 @@ async def call_llm_server(
     vocabulary_hint: str | None = None,
     lang: str = i18n.ZH,
     keep_words: list[str] | None = None,
+    context: DictationContext | None = None,
 ) -> tuple[str, float, str | None]:
     """调用 LLM 服务器进行后处理。`keep_words`:LLM 服务转数字时要避开的词。
+    `context`:光标前后的文字(上下文感知,见 services/dictation_context.py)。
 
     失败时文本退回原文——这一点不变,宁可给原文也不能什么都不给。变的是
     **失败要说出来**:以前这里静默返回原文,客户端无从知道「这次没有经过后处理」,
@@ -293,6 +296,8 @@ async def call_llm_server(
         options["vocabulary_hint"] = vocabulary_hint
     if keep_words:
         options["keep_words"] = keep_words
+    if context is not None and context.has_llm_text():
+        options["context"] = context.to_llm_options()
     try:
         async with _llm_client(lang) as client:
             response = await client.post(
@@ -1007,6 +1012,9 @@ async def websocket_stream(websocket: WebSocket):
             # `incremental: true`、按下就开始传;老服务端没有这个字段,新客户端就照旧
             # 松手后一次性上传。老客户端不认它,忽略即可。
             "incremental": True,
+            # 上下文感知(services/dictation_context.py):客户端看到它,才发 `context` 消息
+            # (光标前后的文字)。老服务端没有这个字段,客户端就不发。
+            "context": True,
             # 服务端版本号,和 /health 里的一样;app_version 是给老客户端的老名字
             # (见 shared/app_version.py)。
             "server_version": SERVER_VERSION,
@@ -1025,6 +1033,8 @@ async def websocket_stream(websocket: WebSocket):
     abandoned = False
     #: 分段模式下最近一段识别出的语言(result 里报给客户端,和整段转写时一样)。
     detected_language: str | None = None
+    #: 客户端发来的光标前后的文字(上下文感知);没发、或者关了时为 None。
+    dictation_ctx: DictationContext | None = None
 
     async def transcribe_segment(pcm: bytes, context: str | None) -> str:
         nonlocal detected_language
@@ -1056,6 +1066,7 @@ async def websocket_stream(websocket: WebSocket):
     # ── 接收循环（投递到 queue）──
     async def receive_loop():
         nonlocal stream_error, language, received_bytes, size_error, segments, abandoned
+        nonlocal dictation_ctx
         try:
             while True:
                 message = await asyncio.wait_for(websocket.receive_text(), timeout=120.0)
@@ -1097,6 +1108,8 @@ async def websocket_stream(websocket: WebSocket):
                             hotwords=vocabulary.context_text(VOCABULARY),
                             on_segment=report_segment,
                         )
+                        if dictation_ctx is not None:
+                            segments.set_preceding(dictation_ctx.before)
                         logger.info("Incremental (segmented) transcription enabled")
                     await _safe_send(
                         {
@@ -1105,6 +1118,15 @@ async def websocket_stream(websocket: WebSocket):
                             "incremental": segments is not None,
                         }
                     )
+
+                elif msg_type == "context":
+                    # 光标前后的文字(上下文感知)。客户端按下快捷键时去取,取到就发,录音结束前
+                    # 到都来得及:分段模式下影响之后才开始转的段,整段转写时影响那一次。不回 ack。
+                    dictation_ctx = DictationContext.from_message(data)
+                    if dictation_ctx is not None:
+                        logger.info(f"Dictation context received ({dictation_ctx.summary()})")
+                        if segments is not None:
+                            segments.set_preceding(dictation_ctx.before)
 
                 elif msg_type == "cancel":
                     # 录音被放弃(Esc):已经转好的段、正在转的段一律作废,不回结果。
@@ -1197,7 +1219,11 @@ async def websocket_stream(websocket: WebSocket):
                         engine.transcribe(
                             bytes(all_audio),
                             language=language,
-                            context=vocabulary.context_text(VOCABULARY),
+                            # 热词,加上光标前文字的末尾一小截(和分段时「上一段的末尾」同一个写法)
+                            context=segmenter.segment_context(
+                                vocabulary.context_text(VOCABULARY),
+                                dictation_ctx.before if dictation_ctx else "",
+                            ),
                         ),
                         "stt",
                         _safe_send,
@@ -1235,6 +1261,7 @@ async def websocket_stream(websocket: WebSocket):
                         vocabulary_hint=vocabulary.llm_hint(VOCABULARY),
                         lang=lang,
                         keep_words=vocabulary.number_words(VOCABULARY),
+                        context=dictation_ctx,
                     ),
                     "llm",
                     _safe_send,

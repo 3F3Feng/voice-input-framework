@@ -1,5 +1,6 @@
 mod audio;
 mod config;
+mod context;
 mod crash;
 mod env_check;
 mod heartbeat;
@@ -211,9 +212,13 @@ pub fn start_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Res
         heartbeat::recording_gate(&health, &url)?;
     }
 
-    let (device, language) = {
+    let (device, language, context_awareness) = {
         let cfg = state.config.lock().map_err(|e| e.to_string())?;
-        (cfg.audio.device.clone(), cfg.audio.language.clone())
+        (
+            cfg.audio.device.clone(),
+            cfg.audio.language.clone(),
+            cfg.ui.context_awareness,
+        )
     };
     {
         let mut recorder = state.recorder.lock().map_err(|e| e.to_string())?;
@@ -242,7 +247,9 @@ pub fn start_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Res
                 // 按下就连、边录边传(见 `stt::LiveSession`)。连接在后台建,不挡录音;
                 // 连不上或服务端太老时,松手后照以前的办法一次性上传。
                 if let Some(chunk_rx) = recorder.take_chunk_receiver() {
-                    let (session, task) = stt::LiveSession::start(&url, chunk_rx, &language);
+                    let context_rx = context_awareness.then(|| capture_context(app));
+                    let (session, task) =
+                        stt::LiveSession::start(&url, chunk_rx, &language, context_rx);
                     tauri::async_runtime::spawn(task);
                     // 换下来的旧会话(理论上不该有)随之丢掉,等于告诉服务端作废。
                     if let Ok(mut live) = LIVE_SESSION.lock() {
@@ -258,6 +265,17 @@ pub fn start_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Res
             }
         }
     }
+}
+
+/// 在主线程上取这次录音的上下文(前台应用、窗口标题、最近输进这个窗口的几句,见
+/// context.rs),取到了从返回的 receiver 出来。不挡录音:会话连上服务端之后,上下文什么时候
+/// 到就什么时候发。
+fn capture_context(app: &tauri::AppHandle) -> tokio::sync::oneshot::Receiver<Option<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let _ = app.run_on_main_thread(move || {
+        let _ = tx.send(context::capture().map(|c| c.to_message()));
+    });
+    rx
 }
 
 /// `recording-cancelled` 事件的载荷:录音太短(点了一下),没拿去识别。
@@ -478,7 +496,9 @@ async fn run_transcription(
         live.finish(Some(event_tx)).await
     } else if let Some(AudioStream::Chunks(rx)) = stream {
         eprintln!("[transcribe] Using streaming mode");
-        client.transcribe_stream(rx, language, Some(event_tx)).await
+        client
+            .transcribe_stream(rx, language, None, Some(event_tx))
+            .await
     } else {
         eprintln!(
             "[transcribe] Using fallback batch mode ({} samples)",
@@ -498,7 +518,9 @@ async fn run_transcription(
         };
         let _ = tx.send(pcm);
         drop(tx);
-        client.transcribe_stream(rx, language, Some(event_tx)).await
+        client
+            .transcribe_stream(rx, language, None, Some(event_tx))
+            .await
     };
 
     let _ = event_forwarder.await;
@@ -710,6 +732,10 @@ async fn update_config(
     new_config: config::VoiceInputConfig,
 ) -> Result<(), String> {
     new_config.save(&app)?;
+    // 关掉上下文感知:记着的那几句也一起忘掉,不等它们自己过期。
+    if !new_config.ui.context_awareness {
+        context::forget_outputs();
+    }
     *state.config.lock().map_err(|e| e.to_string())? = new_config;
     Ok(())
 }
@@ -1386,12 +1412,12 @@ async fn auto_output_after_transcribe(app: &tauri::AppHandle, text: &str) {
     if text.is_empty() {
         return;
     }
-    let Some((enabled, method)) = app
+    let Some((enabled, method, context_awareness)) = app
         .state::<AppState>()
         .config
         .lock()
         .ok()
-        .map(|c| (c.ui.auto_input, c.ui.input_method))
+        .map(|c| (c.ui.auto_input, c.ui.input_method, c.ui.context_awareness))
     else {
         return;
     };
@@ -1413,6 +1439,15 @@ async fn auto_output_after_transcribe(app: &tauri::AppHandle, text: &str) {
                 if method == config::InputMethod::Copy {
                     input::AutoInputReport::Copied
                 } else {
+                    // 记下这句输进了哪个窗口:下一句往同一个窗口说时当前文(见 context.rs)。
+                    // 只复制的不记:不知道它会被贴到哪儿。
+                    if context_awareness {
+                        if let Ok(Some(window)) =
+                            on_main_thread(app, || Ok(context::foreground())).await
+                        {
+                            context::remember_output(&window, text);
+                        }
+                    }
                     input::AutoInputReport::Inserted
                 }
             }

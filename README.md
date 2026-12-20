@@ -222,6 +222,7 @@ uv run python -m services.llm_server   # LLM 后处理,端口 6545(可选)
 | 在 macOS 上构建带签名的客户端，了解发版和签名 | [docs/macos-signed-build.md](docs/macos-signed-build.md) |
 | 发版前在真应用里手工验证一遍 | [docs/rust-client-verification.md](docs/rust-client-verification.md) |
 | 知道接下来要做什么 | [docs/ROADMAP.md](docs/ROADMAP.md) |
+| 看上下文感知和自动备选词的设计、做到哪一步 | [docs/context-and-alternatives.md](docs/context-and-alternatives.md) |
 | 看 UX 审查的结论、哪些还没在真机上验证 | [docs/UX_REVIEW.md](docs/UX_REVIEW.md) |
 | 翻 2026 年 8 月那次架构审查的记录（历史） | [docs/ARCHITECTURE_REVIEW.md](docs/ARCHITECTURE_REVIEW.md) |
 
