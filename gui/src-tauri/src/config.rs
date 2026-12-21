@@ -260,6 +260,15 @@ pub struct UiConfig {
     /// 关掉就什么都不发,记着的句子也一起忘掉。
     #[serde(default = "default_true")]
     pub context_awareness: bool,
+    /// 上下文感知时读光标前后已经写着的文字(Windows UI Automation、macOS 辅助功能,见
+    /// caret.rs)。默认开;读不到的应用(微信这类)照旧只用最近输进去的几句。密码框不读。
+    #[serde(default = "default_true")]
+    pub context_read_caret: bool,
+    /// 不读文字的应用:前台是这些应用时不读光标前后的文字(应用名、标题和最近几句照旧)。
+    /// Windows 上写可执行文件名(`KeePass.exe`),macOS 上写应用名(`1Password`),不分大小写,
+    /// `.exe` 可写可不写。默认是几个密码管理器。
+    #[serde(default = "default_context_excluded_apps")]
+    pub context_excluded_apps: Vec<String>,
     /// 首次启动向导(F1)走完 / 跳过了没有。
     ///
     /// 默认 false,老配置里也没有这个字段、读出来同样是 false —— 光看它分不出
@@ -286,6 +295,14 @@ pub enum InputMethod {
     Type,
     /// 只放进剪贴板,不碰目标窗口,由用户自己粘贴。不需要「辅助功能」权限。
     Copy,
+}
+
+/// 默认不读文字的应用:几个密码管理器(密码框本来就不读,这里连用户名、网址这些也不读)。
+pub fn default_context_excluded_apps() -> Vec<String> {
+    ["KeePass", "KeePassXC", "1Password", "Bitwarden", "Dashlane", "Enpass"]
+        .into_iter()
+        .map(String::from)
+        .collect()
 }
 
 fn default_true() -> bool {
@@ -389,6 +406,8 @@ impl Default for VoiceInputConfig {
                 input_method: InputMethod::default(),
                 save_history: true,
                 context_awareness: true,
+                context_read_caret: true,
+                context_excluded_apps: default_context_excluded_apps(),
                 onboarding_done: false,
                 language: default_language(),
             },
@@ -613,6 +632,8 @@ impl VoiceInputConfig {
                 input_method: InputMethod::default(),
                 save_history: true,
                 context_awareness: true,
+                context_read_caret: true,
+                context_excluded_apps: default_context_excluded_apps(),
                 onboarding_done: false,
                 language: default_language(),
             },
@@ -888,6 +909,9 @@ mod tests {
         let cfg: VoiceInputConfig = serde_json::from_str(LEGACY_CONFIG).unwrap();
         assert!(cfg.ui.context_awareness);
         assert!(VoiceInputConfig::default().ui.context_awareness);
+        assert!(cfg.ui.context_read_caret);
+        assert!(VoiceInputConfig::default().ui.context_read_caret);
+        assert_eq!(cfg.ui.context_excluded_apps, default_context_excluded_apps());
     }
 
     /// 没用的三个 UI 字段缺了也要读得出来(将来删掉它们时不至于读坏新配置)。

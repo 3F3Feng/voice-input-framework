@@ -85,10 +85,23 @@
                 </div>
                 <SettingRow :label="t('上下文感知', 'Context awareness')" label-for="set-context"
                   :help="contextAwareness
-                    ? t('说话时把当前应用名、窗口标题和最近输进这个窗口的几句发给识别服务,用来判断同音字、人名和术语怎么写。只发给你配置的服务,不翻译你说的英文。', 'While you speak, the current app name, window title and the last few lines you dictated into that window go to your speech service to pick the right homophones, names and terms. They go only to the service you configured; English you speak is never translated.')
+                    ? t('说话时把当前应用名、窗口标题和光标前后的文字(读不到时用最近输进这个窗口的几句)发给识别服务,用来判断同音字、人名和术语怎么写。只发给你配置的服务,不翻译你说的英文。', 'While you speak, the current app name, window title and the text around the cursor (or, where it can\'t be read, the last few lines you dictated into that window) go to your speech service to pick the right homophones, names and terms. They go only to the service you configured; English you speak is never translated.')
                     : t('不发任何上下文;记着的最近几句已经忘掉,之后也不再记。', 'No context is sent; the recent lines it remembered are forgotten and no new ones are kept.')">
                   <ToggleSwitch id="set-context" v-model="contextAwareness" @change="onContextAwarenessToggle" />
                 </SettingRow>
+                <template v-if="contextAwareness && !IS_LINUX">
+                  <SettingRow :label="t('读光标前后的文字', 'Read text around the cursor')" label-for="set-context-caret"
+                    :help="contextReadCaret
+                      ? t(`按下快捷键时读输入框里光标前约 300 字、后约 100 字${IS_MAC ? '(用「辅助功能」权限)' : ''},密码框不读。前一句没有结尾标点(「聊天」预设会省掉最后的句号)时,新说的这句前面会补上。微信这类读不到的应用,照旧用最近输进去的几句。`, `When you press the hotkey, reads about 300 characters before and 100 after the cursor in the text box${IS_MAC ? ' (uses the Accessibility permission)' : ''}; password fields are never read. If the previous sentence has no closing punctuation (the Chat preset drops the final period), the new one gets it added in front. Apps that can't be read fall back to the last few lines you dictated.`)
+                      : t('不读输入框里的文字,只用最近输进这个窗口的几句;句子之间也不补标点。', 'Text boxes are not read; only the last few lines you dictated are used, and no punctuation is added between sentences.')">
+                    <ToggleSwitch id="set-context-caret" v-model="contextReadCaret" @change="onContextReadCaretToggle" />
+                  </SettingRow>
+                  <SettingRow v-if="contextReadCaret" stack :label="t('不读文字的应用', 'Apps whose text is never read')" label-for="set-context-excluded"
+                    :help="t(`每行一个。${IS_MAC ? '写应用名(1Password)' : '写程序名(KeePass.exe,.exe 可省)'},不分大小写。这些应用里仍会发应用名、窗口标题和最近输进去的几句。`, `One per line. ${IS_MAC ? 'Use the app name (1Password)' : 'Use the program name (KeePass.exe; .exe is optional)'}, case doesn't matter. For these apps the app name, window title and your last few lines are still sent.`)">
+                    <textarea id="set-context-excluded" class="s-textarea" rows="3" spellcheck="false"
+                      v-model="contextExcludedText" @change="saveContextExcluded"></textarea>
+                  </SettingRow>
+                </template>
               </div>
             </section>
 
@@ -975,7 +988,7 @@ interface VoiceInputConfig {
   // output_choice_made 是后加的，老配置里没有。
   // save_history 是后加的(F16),老配置里没有,Rust 端默认 true。
   // onboarding_done 是后加的(F1),老配置里没有。
-  ui: { start_minimized: boolean; auto_input?: boolean; output_choice_made?: boolean; input_method?: InputMethod; save_history?: boolean; context_awareness?: boolean; onboarding_done?: boolean; language?: string };
+  ui: { start_minimized: boolean; auto_input?: boolean; output_choice_made?: boolean; input_method?: InputMethod; save_history?: boolean; context_awareness?: boolean; context_read_caret?: boolean; context_excluded_apps?: string[]; onboarding_done?: boolean; language?: string };
   audio: { device: string | null; language: string };
   llm: { enabled: boolean };
   _version: string;
@@ -1041,6 +1054,9 @@ const historyClearArmed = ref(false);
 const saveHistory = ref(true);
 /** 上下文感知(Rust 端 context.rs),后加的字段,老配置里没有时默认开。 */
 const contextAwareness = ref(true);
+/** 上下文感知时读光标前后的文字(Rust 端 caret.rs),和「不读文字的应用」(一行一个)。 */
+const contextReadCaret = ref(true);
+const contextExcludedText = ref("");
 /** 刚关掉「保存识别历史」,在问已有的要不要删。 */
 const askClearHistory = ref(false);
 /** 与 history.rs 的 HISTORY_CAP 一致,只用于设置页的说明文字。 */
@@ -1920,6 +1936,21 @@ async function onContextAwarenessToggle() {
   }
 }
 
+async function onContextReadCaretToggle() {
+  const on = contextReadCaret.value;
+  if (!(await saveConfigPatch(cfg => { cfg.ui.context_read_caret = on; }))) {
+    contextReadCaret.value = !on;
+  }
+}
+
+/** 失焦时存:一行一个,逗号隔开的也认,空行去掉。 */
+async function saveContextExcluded() {
+  const apps = contextExcludedText.value.split(/[\n,，]/).map(s => s.trim()).filter(Boolean);
+  if (await saveConfigPatch(cfg => { cfg.ui.context_excluded_apps = apps; })) {
+    contextExcludedText.value = apps.join("\n");
+  }
+}
+
 const MONTHS_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** 今天的只显示时分;今年的加月日;更早的显示完整日期。 */
 function fmtHistoryTime(ts: number): string {
@@ -2596,6 +2627,8 @@ async function loadConfig() {
     inputMethod.value = cfg.ui.input_method ?? "paste";
     saveHistory.value = cfg.ui.save_history ?? true;
     contextAwareness.value = cfg.ui.context_awareness ?? true;
+    contextReadCaret.value = cfg.ui.context_read_caret ?? true;
+    contextExcludedText.value = (cfg.ui.context_excluded_apps ?? []).join("\n");
     selectedDevice.value = cfg.audio.device;
     // 旧配置没有 server.mode / server.local，Rust 端补了默认值；这里仍然
     // 用 ?? 兜一层，免得手改过配置文件时前端直接崩。

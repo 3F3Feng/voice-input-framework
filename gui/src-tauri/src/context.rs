@@ -5,9 +5,12 @@
 //! 现在发的是:
 //!
 //! - 前台应用名和窗口标题;
-//! - 本应用最近输进**同一个窗口**(应用名 + 标题相同)的几句,当作「光标前的文字」。不依赖任何
-//!   读别的应用文字的系统接口,微信这类读不到文字的应用也能用。以后读到光标前后的真实文字时
-//!   换成那个(`source` 从 `history` 变成 `caret`)。
+//! - 光标前后已经写着的文字(caret.rs 读的,`source` 是 `caret`);
+//! - 读不到时(微信这类自己画界面的应用、读文字关着、「不读的应用」名单里的),退回本应用
+//!   最近输进**同一个窗口**(应用名 + 标题相同)的几句,当作「光标前的文字」(`history`)。
+//!
+//! 读到的光标前文字还用在输出那一步:前一句没有结尾标点(「聊天」预设把整段最后的句号省掉)时,
+//! 给这一句前面补上,见 [`separator`]。
 //!
 //! 设置里「上下文感知」关掉就什么都不发。只发给自己配的识别服务;服务端日志只记长度。
 
@@ -16,6 +19,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+
+use crate::caret::CaretText;
 
 /// 最近输进去的几句,多久以内的还算「前文」。
 pub const RECENT_WINDOW: Duration = Duration::from_secs(10 * 60);
@@ -107,10 +112,13 @@ pub fn remember_output(window: &Foreground, text: &str) {
     }
 }
 
-/// 记着的句子全部忘掉(设置里关掉上下文感知时)。
+/// 记着的句子全部忘掉(设置里关掉上下文感知时)。读到的光标前后文字也一起丢掉。
 pub fn forget_outputs() {
     if let Ok(mut recent) = RECENT.lock() {
         recent.clear();
+    }
+    if let Ok(mut last) = LAST_CARET.lock() {
+        last.take();
     }
 }
 
@@ -167,24 +175,115 @@ fn head_chars(text: &str, n: usize) -> String {
     text.chars().take(n).collect()
 }
 
-/// 这一次录音要发的上下文。什么都没取到、或者前台是本应用自己的窗口(在主界面上点的录音,
-/// 结果不会自动输进哪里)时 None。
+/// 这一次录音读到的光标前后文字和当时的窗口,留给输出那一步补标点([`separator_for`])。
+/// 每次录音开始时清掉([`begin_capture`]),一句只用一次。
+static LAST_CARET: Mutex<Option<(Foreground, CaretText)>> = Mutex::new(None);
+
+/// 一次录音开始:上一次读到的光标文字作废(这次读不到时不能拿上一次的补标点)。
+pub fn begin_capture() {
+    if let Ok(mut last) = LAST_CARET.lock() {
+        last.take();
+    }
+}
+
+/// 这一次录音要发的上下文。`caret` 是读到的光标前后文字(没读、读不到时 None)。
+/// 什么都没有时 None。
 ///
-/// 要在主线程上调:macOS 上问前台应用走的是 AppKit(调用方见 lib.rs 的 `capture_context`)。
-pub fn capture() -> Option<DictationContext> {
-    let window = foreground()?;
-    let before = RECENT
-        .lock()
-        .map(|r| recent_before(&r, &window, Instant::now()))
-        .unwrap_or_default();
+/// 读到了光标文字但前后都是空的(刚发完消息、输入框空着),前文仍用最近输进这个窗口的几句:
+/// 聊天的上一条和这一条往往说的是同一件事。
+pub fn capture(window: Foreground, caret: Option<CaretText>) -> Option<DictationContext> {
+    if let (Some(caret), Ok(mut last)) = (&caret, LAST_CARET.lock()) {
+        *last = Some((window.clone(), caret.clone()));
+    }
+    let (before, after, source) = match caret {
+        Some(c) if !c.before.trim().is_empty() || !c.after.trim().is_empty() => {
+            (tail_chars(&c.before, BEFORE_MAX_CHARS), c.after, "caret")
+        }
+        _ => {
+            let before = RECENT
+                .lock()
+                .map(|r| recent_before(&r, &window, Instant::now()))
+                .unwrap_or_default();
+            (before, String::new(), "history")
+        }
+    };
     let ctx = DictationContext {
         before,
-        after: String::new(),
+        after,
         title: head_chars(window.title.trim(), TITLE_MAX_CHARS),
         app: window.app,
-        source: "history",
+        source,
     };
     (!ctx.is_empty()).then_some(ctx)
+}
+
+/// 前台应用在不在「不读文字的应用」名单里。不分大小写,`.exe` 可写可不写。
+pub fn is_excluded(app: &str, excluded: &[String]) -> bool {
+    let strip = |s: &str| {
+        let s = s.trim().to_lowercase();
+        s.strip_suffix(".exe").map(str::to_string).unwrap_or(s)
+    };
+    let app = strip(app);
+    !app.is_empty() && excluded.iter().any(|e| strip(e) == app)
+}
+
+/// 输出前问一句:这一句前面要补什么(见 [`separator`])。拿的是这次录音开始时读到的光标文字,
+/// 窗口换了(录音时切到了别的窗口)就不补。只用一次。
+pub fn separator_for(window: &Foreground, text: &str) -> &'static str {
+    let Some((captured, caret)) = LAST_CARET.lock().ok().and_then(|mut l| l.take()) else {
+        return "";
+    };
+    if &captured != window {
+        return "";
+    }
+    separator(&caret.before, &caret.after, text)
+}
+
+/// 输进去之前,这一句前面要不要补标点或空格。
+///
+/// 「聊天」预设把整段最后的句号省掉(方便直接发出去),而每句话是单独整理的 —— 连着说两句、
+/// 输进同一个框时,前一句没有句号,两句就粘在一起了。读到光标前的文字时在这里补上:
+///
+/// - 前一句以字(汉字、字母、数字)结尾:补上被省掉的句号。前一句里有汉字补「。」,
+///   纯英文补「. 」;
+/// - 前一句以英文标点结尾、这句以英文字母或数字开头:补一个空格;
+/// - 其余不补:光标前是空的、空白或换行(新的一段、刚发完消息),前一句已经有标点,
+///   这句以标点开头,或者光标后面同一行还有字(在句子中间插话)。
+pub fn separator(before: &str, after: &str, text: &str) -> &'static str {
+    let Some(first) = text.trim_start().chars().next() else {
+        return "";
+    };
+    if after
+        .split('\n')
+        .next()
+        .is_some_and(|line| !line.trim().is_empty())
+    {
+        return "";
+    }
+    let Some(last) = before.chars().last() else {
+        return "";
+    };
+    if last.is_whitespace() || !first.is_alphanumeric() {
+        return "";
+    }
+    if last.is_alphanumeric() {
+        let sentence = before
+            .rsplit(['。', '！', '？', '.', '!', '?', '\n'])
+            .next()
+            .unwrap_or(before);
+        return if sentence.chars().any(is_cjk) { "。" } else { ". " };
+    }
+    if ".,!?;:".contains(last) && first.is_ascii_alphanumeric() {
+        return " ";
+    }
+    ""
+}
+
+/// 汉字(含扩展区、兼容区)、假名、谚文。
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32,
+        0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF
+        | 0xF900..=0xFAFF | 0x20000..=0x2FFFF)
 }
 
 /// 现在在前台的窗口。拿不到的项是空串;没有前台窗口、或者前台是本应用自己的窗口时 None。
@@ -405,6 +504,100 @@ mod tests {
         // 括号里不是数字的是标题本身的一部分
         assert_eq!(normalize_title("(草稿) 周报"), "(草稿) 周报");
         assert_eq!(normalize_title("  "), "");
+    }
+
+    /// 下面两个测试动的是全局的 RECENT / LAST_CARET,测试是并行跑的,排个队。
+    static GLOBALS: Mutex<()> = Mutex::new(());
+
+    fn caret(before: &str, after: &str) -> CaretText {
+        CaretText {
+            before: before.into(),
+            after: after.into(),
+            exact: true,
+        }
+    }
+
+    #[test]
+    fn caret_text_wins_over_history_and_empty_caret_falls_back() {
+        let _guard = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let w = win("notepad.exe", "笔记");
+        forget_outputs();
+        remember_output(&w, "记过的一句。");
+        let ctx = capture(w.clone(), Some(caret("光标前", "光标后"))).unwrap();
+        assert_eq!((ctx.before.as_str(), ctx.after.as_str(), ctx.source), ("光标前", "光标后", "caret"));
+        // 读到了但框是空的(刚发完消息):前文用最近输进去的几句
+        let ctx = capture(w.clone(), Some(caret("", " "))).unwrap();
+        assert_eq!((ctx.before.as_str(), ctx.source), ("记过的一句。", "history"));
+        // 没读(关着、名单里的、读不到)
+        let ctx = capture(w.clone(), None).unwrap();
+        assert_eq!(ctx.source, "history");
+        forget_outputs();
+    }
+
+    #[test]
+    fn the_period_dropped_by_the_chat_preset_comes_back() {
+        assert_eq!(separator("今天天气不错", "", "我们出去玩吧"), "。");
+        assert_eq!(separator("我刚买了 iPad", "", "想用来记笔记"), "。");
+        assert_eq!(separator("Call Mark at ten", "", "Thanks"), ". ");
+        assert_eq!(separator("ship it", "", "我们周一发"), ". ");
+        assert_eq!(separator("第一句。第二句", "", "第三句"), "。");
+    }
+
+    #[test]
+    fn nothing_is_added_where_it_does_not_belong() {
+        // 前一句已经有标点
+        assert_eq!(separator("今天天气不错。", "", "我们出去玩吧"), "");
+        assert_eq!(separator("真的吗？", "", "我不信"), "");
+        assert_eq!(separator("好的，", "", "收到"), "");
+        // 光标前是空的、空白、换行:新的一段,或者刚发完消息
+        assert_eq!(separator("", "", "你好"), "");
+        assert_eq!(separator("第一段\n", "", "第二段"), "");
+        assert_eq!(separator("@张三 ", "", "你好"), "");
+        // 光标后面同一行还有字:在句子中间插话
+        assert_eq!(separator("今天天气", "不错", "真的"), "");
+        // 光标后面只有换行、空白:还是在末尾
+        assert_eq!(separator("今天天气不错", "\n下一段", "我们出去玩吧"), "。");
+        assert_eq!(separator("今天天气不错", "  ", "我们出去玩吧"), "。");
+        // 这句以标点开头,或者是空的
+        assert_eq!(separator("今天天气不错", "", "，我们出去玩吧"), "");
+        assert_eq!(separator("今天天气不错", "", "  "), "");
+        // 前一句以表情、引号结尾:拿不准,不补
+        assert_eq!(separator("哈哈😂", "", "笑死"), "");
+        assert_eq!(separator("他说「好」", "", "然后走了"), "");
+    }
+
+    #[test]
+    fn english_after_english_punctuation_gets_a_space() {
+        assert_eq!(separator("Done.", "", "Next one"), " ");
+        assert_eq!(separator("Done.", "", "下一个"), "");
+        assert_eq!(separator("好。", "", "OK"), "");
+    }
+
+    #[test]
+    fn the_caret_text_is_used_once_and_only_for_the_same_window() {
+        let _guard = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let w = win("WeChat.exe", "开黑群");
+        begin_capture();
+        capture(w.clone(), Some(caret("今天天气不错", "")));
+        assert_eq!(separator_for(&win("WeChat.exe", "家人群"), "我们出去玩吧"), "");
+        capture(w.clone(), Some(caret("今天天气不错", "")));
+        assert_eq!(separator_for(&w, "我们出去玩吧"), "。");
+        assert_eq!(separator_for(&w, "我们出去玩吧"), "");
+        // 新的一次录音没读到光标文字:不能拿上一次的
+        capture(w.clone(), Some(caret("今天天气不错", "")));
+        begin_capture();
+        capture(w.clone(), None);
+        assert_eq!(separator_for(&w, "我们出去玩吧"), "");
+    }
+
+    #[test]
+    fn excluded_apps_match_without_case_or_exe() {
+        let list = vec!["KeePass".to_string(), "1Password.exe".to_string()];
+        assert!(is_excluded("KeePass.exe", &list));
+        assert!(is_excluded("keepass.EXE", &list));
+        assert!(is_excluded("1Password", &list));
+        assert!(!is_excluded("WeChat.exe", &list));
+        assert!(!is_excluded("", &list));
     }
 
     #[test]

@@ -7,7 +7,7 @@ Tauri GUI 客户端在 macOS 上需要三项系统权限,缺任何一项都会�
 |------|--------------|--------------|------|------|
 | 麦克风 Microphone | 录不到声音 / 只录到静音 | `audio.rs`(cpal) | `AVCaptureDevice.authorizationStatusForMediaType:` | `requestAccessForMediaType:completionHandler:` |
 | 输入监控 Input Monitoring | 全局快捷键完全不响应(`CGEventTapCreate` 失败) | `hotkey.rs`(CGEventTap) | `IOHIDCheckAccess(kIOHIDRequestTypeListenEvent)` | `IOHIDRequestAccess(kIOHIDRequestTypeListenEvent)` |
-| 辅助功能 Accessibility | 转录成功、日志正常,但目标窗口里**不出现任何文字** | `input.rs`(enigo 模拟键盘) | `AXIsProcessTrusted()` | `AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: true})` |
+| 辅助功能 Accessibility | 转录成功、日志正常,但目标窗口里**不出现任何文字**;上下文感知读不到光标前后的文字 | `input.rs`(enigo 模拟键盘)、`caret.rs`(读光标前后的文字) | `AXIsProcessTrusted()` | `AXIsProcessTrustedWithOptions({kAXTrustedCheckOptionPrompt: true})` |
 
 ## 用途说明(Info.plist)
 
