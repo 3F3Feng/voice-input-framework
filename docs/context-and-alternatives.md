@@ -21,14 +21,42 @@
 
 按可靠程度分三层，取到哪层用哪层：
 
-1. **前台应用名和窗口标题。** 所有平台都能拿，也是路线图「按应用自动选预设」要的东西。
+1. **前台应用名和窗口标题。** 也是路线图「按应用自动选预设」要的东西。Windows 是前台窗口的标题和
+   可执行文件名；macOS 先只有应用名；Linux 在 X11 下按 EWMH 读根窗口的 `_NET_ACTIVE_WINDOW`，
+   标题取 `_NET_WM_NAME`（没有就 `WM_NAME`），应用名取 `_NET_WM_PID` 那个进程的可执行文件名
+   （`/proc/<pid>/exe`；解释器跑的、pid 对不上号的改用 `WM_CLASS`，`gui/src-tauri/src/x11_window.rs`）。
+   **Wayland 认不了窗口**（协议不给别的应用的窗口）：所有窗口当成同一个，「最近几句」也就不分窗口了。
 2. **本应用最近输进同一个窗口的几句**（10 分钟内）。不依赖任何系统接口，微信这类读不到文字的应用也能用。
 3. **光标前后的文字。** Windows 用 UI Automation（焦点控件的 TextPattern 取光标位置，往前取约 300 字、
    往后约 100 字；没有 TextPattern 的退到 ValuePattern 取整个框的值的末尾），macOS 用辅助功能接口
-   （选区范围 + 按范围取字符串，用的就是打字已经要的「辅助功能」权限）。Linux 先不做。
+   （选区范围 + 按范围取字符串，用的就是打字已经要的「辅助功能」权限），Linux 用 AT-SPI2（走 D-Bus，
+   Text 接口的 `CaretOffset` + `GetText`，见下面一节）。
    - 放在单独线程里，限时 150 毫秒，超时就不用：UI Automation 碰上卡死的应用会挂住。
    - 不碰剪贴板、不模拟全选复制。
-   - 密码框不读（UIA 的 IsPassword、macOS 的 AXSecureTextField）；设置里有一张「不读的应用」名单。
+   - 密码框不读（UIA 的 IsPassword、macOS 的 AXSecureTextField、AT-SPI 的 PASSWORD_TEXT）；设置里有一张
+     「不读的应用」名单。
+
+#### Linux：AT-SPI2 怎么找到焦点
+
+AT-SPI 没有「现在焦点在哪」这种一问就答的接口，只有两条路：后台订阅 `object:state-changed:focused`
+事件、记下最近拿到焦点的对象；或者每次从前台应用往下找状态是 FOCUSED 的对象。用的是前一种
+（`gui/src-tauri/src/atspi.rs`）：
+
+- 往下找要一层层 `GetChildren` + `GetState`，一个对象一来一回。GTK3、Firefox 有一次查完的 Collection
+  接口，GTK4（GNOME 文本编辑器）和 Qt 没有，一个窗口几百个对象，150 毫秒不一定找得完。跟踪事件是
+  Orca 这类读屏软件的做法，各个界面库都发；读的时候只问记下的那一个对象，五六个来回。
+- 代价：打开「读光标前后的文字」时起一个后台线程、一条常驻连接（应用启动时就起）；要向 AT-SPI 注册
+  中心登记这个事件，各应用才会发。**线程起来之前就已经在焦点里的输入框不知道**，要等焦点动一下
+  （切一下窗口、点一下）。
+- 记下的对象读之前再核对：还是 FOCUSED、有 EDITABLE、不是 PASSWORD_TEXT；不是本应用的；所在进程
+  的程序名不在「不读的应用」名单里（Wayland 下认不出前台应用，名单只能在这里核对）；X11 下还得是
+  前台窗口的进程（焦点可能已经到了一个不发事件的应用里）。
+- AT-SPI 和显示服务无关，Wayland 下也能读，只是少了「是不是前台窗口的进程」这一条核对。
+- 读不到的：**Chrome、Electron 应用（VS Code）要打开系统的辅助功能支持才有无障碍树**（GNOME 上
+  `gsettings set org.gnome.desktop.interface toolkit-accessibility true` 后重开这些应用，或者带
+  `--force-renderer-accessibility` 启动）；Flatpak 应用（连 AT-SPI 走代理，认不出是哪个程序，名单核对
+  不了，不读）；没接 AT-SPI 的终端（xterm、Alacritty）和自己画界面的应用。浏览器给的文字里，链接、
+  图片这类嵌在文字里的对象各占一个 U+FFFC，读到后去掉。
 
 ### 句子之间补标点（第 2 步加的）
 
@@ -154,9 +182,11 @@ E4B 上带了前文之后多出来的几例不合格都不严重：更不愿意�
 |---|---|---|
 | 1 | 上下文的协议；识别和整理用上下文；检查跟着改；评测的 x 组。客户端发应用名、窗口标题和本应用最近几句 | 已做（服务端 2.13.0，客户端 2.9.0）。macOS 先只有应用名，没有窗口标题 |
 | 2 | 读光标前后的文字（Windows UI Automation、macOS 辅助功能），开关和「不读的应用」名单；前一句缺结尾标点时补上 | 客户端已写好（`gui/src-tauri/src/caret.rs`），服务端不用改。只在 CI 上编译过，还没在真机上逐个应用试 |
+| 2L | Linux：X11 下认前台窗口（标题、程序名），AT-SPI2 读光标前后的文字；设置里的开关和名单在 Linux 上也显示 | 客户端已写好（`x11_window.rs`、`atspi.rs`）。只在 CI 上编译、跑过单测，还没在 Linux 桌面上试。Wayland 认不了窗口；Chrome、Electron 要打开系统辅助功能支持才读得到 |
 | 3 | 服务端算备选，先只在主界面历史里显示和选 | 没做 |
 | 4 | 候选条、替换已经打进去的字、「修正」快捷键 | 没做 |
 | 5 | 改法记录、一键加词库 | 没做 |
 
 第 2、4 阶段全在客户端，每个应用读不读得到文字、能不能替换，要在真机上逐个试
-（记事本、Word、Chrome、VS Code、Windows Terminal、微信）。
+（记事本、Word、Chrome、VS Code、Windows Terminal、微信；Linux 上是 gedit / GNOME 文本编辑器、Firefox、
+Chrome 开和不开辅助功能、VS Code、终端）。

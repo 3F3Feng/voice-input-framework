@@ -5,7 +5,9 @@
 //!   取整个框的值,当光标在末尾。
 //! - **macOS**:辅助功能接口(模拟打字本来就要这个权限):`AXSelectedTextRange` 拿光标位置,
 //!   `AXStringForRange` 按范围取字;取不到的退到 `AXValue` 自己切。
-//! - **Linux**:不读。
+//! - **Linux**:AT-SPI2(走 D-Bus)。后台跟踪焦点事件记下有焦点的对象,读的时候用 Text 接口的
+//!   `CaretOffset` 和 `GetText` 取,见 atspi.rs。X11、Wayland 都能用;Chrome、Electron 要打开
+//!   系统的辅助功能支持才有文字。
 //!
 //! 每次读都在单独的线程里,限时 [`READ_TIMEOUT`],超时就当没读到:UI Automation 碰上卡死的
 //! 应用会挂住,不能让它拖住录音。不碰剪贴板、不模拟按键。密码框不读,只读输入框和文档。
@@ -14,8 +16,15 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// 这个平台读不读得了(Linux 不读,也不用为它开线程、记日志)。
-pub const SUPPORTED: bool = cfg!(any(target_os = "windows", target_os = "macos"));
+/// 这个平台读不读得了(读不了的不用为它开线程、记日志)。
+pub const SUPPORTED: bool = cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"));
+
+/// 打开了「读光标前后的文字」:先做好读的准备。Linux 上起后台线程跟踪输入焦点(AT-SPI 问不出
+/// 「现在焦点在哪」,要从事件里记,起得越早越好);别的平台什么都不用做。
+pub fn prepare() {
+    #[cfg(target_os = "linux")]
+    crate::atspi::start_watching();
+}
 
 /// 读一次最多等多久。
 pub const READ_TIMEOUT: Duration = Duration::from_millis(150);
@@ -42,7 +51,10 @@ const MAX_IN_FLIGHT: usize = 2;
 
 /// 读焦点输入框里光标前后的文字。会阻塞最多 [`READ_TIMEOUT`],别在主线程上调。
 /// 读不到、超时、密码框、平台不支持时 None。
-pub fn read() -> Option<CaretText> {
+///
+/// `excluded` 是「不读文字的应用」名单。调用方已经按前台应用名核对过;Linux 的 Wayland 会话认不出
+/// 前台应用,所以 Linux 上按焦点输入框所在的进程再核对一次(atspi.rs)。
+pub fn read(excluded: Vec<String>) -> Option<CaretText> {
     if IN_FLIGHT.fetch_add(1, Ordering::SeqCst) >= MAX_IN_FLIGHT {
         IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
         return None;
@@ -51,7 +63,13 @@ pub fn read() -> Option<CaretText> {
     let spawned = std::thread::Builder::new()
         .name("caret-reader".into())
         .spawn(move || {
-            let result = imp::read_blocking().map(tidy);
+            #[cfg(target_os = "linux")]
+            let result = imp::read_blocking(&excluded).map(tidy);
+            #[cfg(not(target_os = "linux"))]
+            let result = {
+                let _ = &excluded;
+                imp::read_blocking().map(tidy)
+            };
             IN_FLIGHT.fetch_sub(1, Ordering::SeqCst);
             let _ = tx.send(result);
         });
@@ -62,9 +80,14 @@ pub fn read() -> Option<CaretText> {
     rx.recv_timeout(READ_TIMEOUT).ok().flatten()
 }
 
-/// 换行统一成 `\n`(Word 一类给的是 `\r`),前文只留末尾、后文只留开头。
+/// 换行统一成 `\n`(Word 一类给的是 `\r`),去掉占位符 U+FFFC(浏览器经 AT-SPI 给的文字里,
+/// 链接、图片这些嵌在文字中的对象各占一个),前文只留末尾、后文只留开头。
 fn tidy(text: CaretText) -> CaretText {
-    let norm = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+    let norm = |s: &str| {
+        s.replace("\r\n", "\n")
+            .replace('\r', "\n")
+            .replace('\u{FFFC}', "")
+    };
     let before = norm(&text.before);
     let count = before.chars().count();
     CaretText {
@@ -391,7 +414,12 @@ mod imp {
     }
 }
 
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+#[cfg(target_os = "linux")]
+mod imp {
+    pub use crate::atspi::read_focused as read_blocking;
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 mod imp {
     use super::CaretText;
 
@@ -428,5 +456,16 @@ mod tests {
         });
         assert_eq!(tidy.before, "第一段\n第二段\n第三段");
         assert_eq!(tidy.after, "后\n面");
+    }
+
+    #[test]
+    fn tidy_drops_embedded_object_placeholders() {
+        let tidy = tidy(CaretText {
+            before: "见\u{FFFC}这个链接".into(),
+            after: "\u{FFFC}".into(),
+            exact: true,
+        });
+        assert_eq!(tidy.before, "见这个链接");
+        assert_eq!(tidy.after, "");
     }
 }

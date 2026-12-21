@@ -376,8 +376,29 @@ pub fn foreground() -> Option<Foreground> {
     }
 }
 
-/// 其它平台(Linux)先不认前台窗口:所有窗口当成同一个,前文就是最近输进去的几句。
-#[cfg(not(any(target_os = "windows", target_os = "macos")))]
+/// Linux:X11 下按 EWMH 读前台窗口(`_NET_ACTIVE_WINDOW`)的标题和进程名,见 x11_window.rs。
+///
+/// Wayland 会话拿不到别的应用的窗口(协议就不给),问不出来时也一样:退回「所有窗口当成同一个」,
+/// 前文就是最近输进去的几句。
+#[cfg(target_os = "linux")]
+pub fn foreground() -> Option<Foreground> {
+    use crate::x11_window::{active_window, Active};
+    if crate::hotkey::wayland_session().is_some() {
+        return Some(Foreground::default());
+    }
+    match active_window() {
+        Active::Window(w) if w.pid == Some(std::process::id()) => None,
+        Active::Window(w) => Some(Foreground {
+            app: w.app,
+            title: normalize_title(&w.title),
+        }),
+        Active::NoWindow => None,
+        Active::Unknown => Some(Foreground::default()),
+    }
+}
+
+/// 其它平台先不认前台窗口:所有窗口当成同一个,前文就是最近输进去的几句。
+#[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
 pub fn foreground() -> Option<Foreground> {
     Some(Foreground::default())
 }

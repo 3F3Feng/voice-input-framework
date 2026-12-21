@@ -1400,8 +1400,10 @@ pub fn start_listener(app: tauri::AppHandle, hotkey_keys: Vec<KeySpec>) {
 /// 同一台机器上还确认了:拿不到显示服务时 `rdev::listen` 是**很快返回
 /// `Err(KeyboardError)`**(实测 4.5ms),不是卡住不返回 —— 所以下面那段错误
 /// 提示真的会打印出来,不会石沉大海。
+///
+/// 上下文感知也用它:Wayland 下认不了前台窗口(context.rs 的 `foreground()`)。
 #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
-fn wayland_session() -> Option<&'static str> {
+pub(crate) fn wayland_session() -> Option<&'static str> {
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         return Some("Wayland");
     }
