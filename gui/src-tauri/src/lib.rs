@@ -1,4 +1,5 @@
 mod audio;
+mod caret;
 mod config;
 mod context;
 mod crash;
@@ -212,12 +213,14 @@ pub fn start_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Res
         heartbeat::recording_gate(&health, &url)?;
     }
 
-    let (device, language, context_awareness) = {
+    let (device, language, context_awareness, read_caret) = {
         let cfg = state.config.lock().map_err(|e| e.to_string())?;
+        let read_caret = cfg.ui.context_read_caret.then(|| cfg.ui.context_excluded_apps.clone());
         (
             cfg.audio.device.clone(),
             cfg.audio.language.clone(),
             cfg.ui.context_awareness,
+            read_caret,
         )
     };
     {
@@ -247,7 +250,7 @@ pub fn start_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Res
                 // 按下就连、边录边传(见 `stt::LiveSession`)。连接在后台建,不挡录音;
                 // 连不上或服务端太老时,松手后照以前的办法一次性上传。
                 if let Some(chunk_rx) = recorder.take_chunk_receiver() {
-                    let context_rx = context_awareness.then(|| capture_context(app));
+                    let context_rx = context_awareness.then(|| capture_context(app, read_caret));
                     let (session, task) =
                         stt::LiveSession::start(&url, chunk_rx, &language, context_rx);
                     tauri::async_runtime::spawn(task);
@@ -267,13 +270,55 @@ pub fn start_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Res
     }
 }
 
-/// 在主线程上取这次录音的上下文(前台应用、窗口标题、最近输进这个窗口的几句,见
-/// context.rs),取到了从返回的 receiver 出来。不挡录音:会话连上服务端之后,上下文什么时候
-/// 到就什么时候发。
-fn capture_context(app: &tauri::AppHandle) -> tokio::sync::oneshot::Receiver<Option<String>> {
+/// 取这次录音的上下文(前台应用、窗口标题、光标前后的文字或最近输进这个窗口的几句,见
+/// context.rs / caret.rs),取到了从返回的 receiver 出来。不挡录音:会话连上服务端之后,
+/// 上下文什么时候到就什么时候发。
+///
+/// `read_caret`:要读光标前后的文字时是「不读的应用」名单,不读时 None。前台窗口在主线程上
+/// 问(macOS 走 AppKit);读文字在另一个线程上,限时 150 ms(UI Automation 碰上卡死的应用会挂住)。
+fn capture_context(
+    app: &tauri::AppHandle,
+    read_caret: Option<Vec<String>>,
+) -> tokio::sync::oneshot::Receiver<Option<String>> {
+    context::begin_capture();
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let _ = app.run_on_main_thread(move || {
-        let _ = tx.send(context::capture().map(|c| c.to_message()));
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let window = on_main_thread(&app, || Ok(context::foreground()))
+            .await
+            .ok()
+            .flatten();
+        let Some(window) = window else {
+            let _ = tx.send(None);
+            return;
+        };
+        let caret = match read_caret {
+            Some(excluded) if caret::SUPPORTED && !context::is_excluded(&window.app, &excluded) => {
+                let started = std::time::Instant::now();
+                let caret = tauri::async_runtime::spawn_blocking(caret::read)
+                    .await
+                    .ok()
+                    .flatten();
+                // 只记长度和耗时,不记内容。
+                match &caret {
+                    Some(c) => log_info!(
+                        "[context] 读到光标前后的文字:前 {} 字、后 {} 字{},{} ms",
+                        c.before.chars().count(),
+                        c.after.chars().count(),
+                        if c.exact { "" } else { "(只有整个框的值)" },
+                        started.elapsed().as_millis()
+                    ),
+                    None => log_info!(
+                        "[context] 没读到光标前后的文字({}),{} ms",
+                        window.app,
+                        started.elapsed().as_millis()
+                    ),
+                }
+                caret
+            }
+            _ => None,
+        };
+        let _ = tx.send(context::capture(window, caret).map(|c| c.to_message()));
     });
     rx
 }
@@ -1423,7 +1468,27 @@ async fn auto_output_after_transcribe(app: &tauri::AppHandle, text: &str) {
     };
     // 只复制时用不着问前台是谁。
     let in_front = enabled && method != config::InputMethod::Copy && app_in_front(app);
-    let report = match input::decide_auto_output(enabled, method, in_front) {
+    let decision = input::decide_auto_output(enabled, method, in_front);
+    // 要输进哪个窗口(上下文感知开着、真要输进去时才问):前一句没有结尾标点时给这一句前面
+    // 补上(「聊天」预设把整段最后的句号省掉,见 context::separator),输完再记下这句。
+    // 只复制的不补也不记:不知道它会被贴到哪儿。
+    let window = if context_awareness
+        && method != config::InputMethod::Copy
+        && decision == input::AutoOutput::Deliver
+    {
+        on_main_thread(app, || Ok(context::foreground()))
+            .await
+            .ok()
+            .flatten()
+    } else {
+        None
+    };
+    let text = match &window {
+        Some(w) => format!("{}{}", context::separator_for(w, text), text),
+        None => text.to_string(),
+    };
+    let text = text.as_str();
+    let report = match decision {
         input::AutoOutput::Off => return,
         input::AutoOutput::SkipAppInFront => {
             log_info!("[output] 本应用的窗口在前台,这一句没有自动输入");
@@ -1440,13 +1505,8 @@ async fn auto_output_after_transcribe(app: &tauri::AppHandle, text: &str) {
                     input::AutoInputReport::Copied
                 } else {
                     // 记下这句输进了哪个窗口:下一句往同一个窗口说时当前文(见 context.rs)。
-                    // 只复制的不记:不知道它会被贴到哪儿。
-                    if context_awareness {
-                        if let Ok(Some(window)) =
-                            on_main_thread(app, || Ok(context::foreground())).await
-                        {
-                            context::remember_output(&window, text);
-                        }
+                    if let Some(window) = &window {
+                        context::remember_output(window, text);
                     }
                     input::AutoInputReport::Inserted
                 }
