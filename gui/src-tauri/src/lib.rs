@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod atspi;
 mod audio;
 mod caret;
 mod config;
@@ -22,6 +24,8 @@ mod stt;
 mod syslang;
 mod tray;
 mod update;
+#[cfg(target_os = "linux")]
+mod x11_window;
 
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, State};
@@ -295,7 +299,7 @@ fn capture_context(
         let caret = match read_caret {
             Some(excluded) if caret::SUPPORTED && !context::is_excluded(&window.app, &excluded) => {
                 let started = std::time::Instant::now();
-                let caret = tauri::async_runtime::spawn_blocking(caret::read)
+                let caret = tauri::async_runtime::spawn_blocking(move || caret::read(excluded))
                     .await
                     .ok()
                     .flatten();
@@ -780,6 +784,9 @@ async fn update_config(
     // 关掉上下文感知:记着的那几句也一起忘掉,不等它们自己过期。
     if !new_config.ui.context_awareness {
         context::forget_outputs();
+    } else if new_config.ui.context_read_caret {
+        // 打开了读光标前后的文字(Linux 上要先起焦点跟踪)。
+        caret::prepare();
     }
     *state.config.lock().map_err(|e| e.to_string())? = new_config;
     Ok(())
@@ -2071,6 +2078,11 @@ pub fn run() {
             let distinguish_sides = cfg.hotkey.distinguish_left_right;
             hotkey::set_toggle_mode(cfg.hotkey.toggle);
             let start_minimized = cfg.ui.start_minimized;
+            // 读光标前后的文字开着:Linux 上现在就起焦点跟踪(AT-SPI 只能从事件里知道焦点在哪,
+            // 起晚了,已经在焦点里的输入框要等焦点动一下才认得)。
+            if cfg.ui.context_awareness && cfg.ui.context_read_caret {
+                caret::prepare();
+            }
             let local_mode = cfg.server.mode == config::ServerMode::Local;
             let auto_start = local_mode && cfg.server.local.auto_start;
 

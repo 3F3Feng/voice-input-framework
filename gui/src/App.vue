@@ -89,15 +89,15 @@
                     : t('不发任何上下文;记着的最近几句已经忘掉,之后也不再记。', 'No context is sent; the recent lines it remembered are forgotten and no new ones are kept.')">
                   <ToggleSwitch id="set-context" v-model="contextAwareness" @change="onContextAwarenessToggle" />
                 </SettingRow>
-                <template v-if="contextAwareness && !IS_LINUX">
+                <template v-if="contextAwareness">
                   <SettingRow :label="t('读光标前后的文字', 'Read text around the cursor')" label-for="set-context-caret"
                     :help="contextReadCaret
-                      ? t(`按下快捷键时读输入框里光标前约 300 字、后约 100 字${IS_MAC ? '(用「辅助功能」权限)' : ''},密码框不读。前一句没有结尾标点(「聊天」预设会省掉最后的句号)时,新说的这句前面会补上。微信这类读不到的应用,照旧用最近输进去的几句。`, `When you press the hotkey, reads about 300 characters before and 100 after the cursor in the text box${IS_MAC ? ' (uses the Accessibility permission)' : ''}; password fields are never read. If the previous sentence has no closing punctuation (the Chat preset drops the final period), the new one gets it added in front. Apps that can't be read fall back to the last few lines you dictated.`)
+                      ? t(`按下快捷键时读输入框里光标前约 300 字、后约 100 字${IS_MAC ? '(用「辅助功能」权限)' : IS_LINUX ? '(用系统的辅助功能接口 AT-SPI;Chrome、VS Code 这类要先在系统里打开辅助功能支持)' : ''},密码框不读。前一句没有结尾标点(「聊天」预设会省掉最后的句号)时,新说的这句前面会补上。微信这类读不到的应用,照旧用最近输进去的几句。`, `When you press the hotkey, reads about 300 characters before and 100 after the cursor in the text box${IS_MAC ? ' (uses the Accessibility permission)' : IS_LINUX ? ' (uses the AT-SPI accessibility interface; Chrome, VS Code and similar apps need system accessibility support turned on first)' : ''}; password fields are never read. If the previous sentence has no closing punctuation (the Chat preset drops the final period), the new one gets it added in front. Apps that can't be read fall back to the last few lines you dictated.`)
                       : t('不读输入框里的文字,只用最近输进这个窗口的几句;句子之间也不补标点。', 'Text boxes are not read; only the last few lines you dictated are used, and no punctuation is added between sentences.')">
                     <ToggleSwitch id="set-context-caret" v-model="contextReadCaret" @change="onContextReadCaretToggle" />
                   </SettingRow>
                   <SettingRow v-if="contextReadCaret" stack :label="t('不读文字的应用', 'Apps whose text is never read')" label-for="set-context-excluded"
-                    :help="t(`每行一个。${IS_MAC ? '写应用名(1Password)' : '写程序名(KeePass.exe,.exe 可省)'},不分大小写。这些应用里仍会发应用名、窗口标题和最近输进去的几句。`, `One per line. ${IS_MAC ? 'Use the app name (1Password)' : 'Use the program name (KeePass.exe; .exe is optional)'}, case doesn't matter. For these apps the app name, window title and your last few lines are still sent.`)">
+                    :help="t(`每行一个。${IS_MAC ? '写应用名(1Password)' : IS_LINUX ? '写程序名(keepassxc;只在 X11 下认得出前台应用)' : '写程序名(KeePass.exe,.exe 可省)'},不分大小写。这些应用里仍会发应用名、窗口标题和最近输进去的几句。`, `One per line. ${IS_MAC ? 'Use the app name (1Password)' : IS_LINUX ? 'Use the program name (keepassxc; the foreground app can only be told apart under X11)' : 'Use the program name (KeePass.exe; .exe is optional)'}, case doesn't matter. For these apps the app name, window title and your last few lines are still sent.`)">
                     <textarea id="set-context-excluded" class="s-textarea" rows="3" spellcheck="false"
                       v-model="contextExcludedText" @change="saveContextExcluded"></textarea>
                   </SettingRow>

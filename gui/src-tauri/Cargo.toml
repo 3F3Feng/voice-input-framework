@@ -52,6 +52,13 @@ windows = { version = "0.61", features = [
   "Win32_UI_Accessibility",
 ] }
 
+# Linux 专用:上下文感知。两个都本来就在依赖树里,不新增下载:
+# - x11rb:读 X11 前台窗口的标题和 pid(x11_window.rs)。剪贴板插件用的 arboard 也是它,纯 Rust 连接,不链 libxcb;
+# - zbus:走 D-Bus 问 AT-SPI2 光标前后的文字(atspi.rs)。single-instance 插件在 Linux 上也用它,默认特性一样。
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13"
+zbus = "5"
+
 # macOS 专用:CGEventTap 监听快捷键(替代 rdev——rdev 的 macOS 后端在
 # 事件回调里调 TSMGetInputSourceProperty,macOS 15+ 非主线程调用会
 # SIGTRAP 崩溃,与 Python 端 pynput 崩溃同源)

@@ -260,13 +260,15 @@ pub struct UiConfig {
     /// 关掉就什么都不发,记着的句子也一起忘掉。
     #[serde(default = "default_true")]
     pub context_awareness: bool,
-    /// 上下文感知时读光标前后已经写着的文字(Windows UI Automation、macOS 辅助功能,见
-    /// caret.rs)。默认开;读不到的应用(微信这类)照旧只用最近输进去的几句。密码框不读。
+    /// 上下文感知时读光标前后已经写着的文字(Windows UI Automation、macOS 辅助功能、
+    /// Linux AT-SPI2,见 caret.rs)。默认开;读不到的应用(微信这类)照旧只用最近输进去的几句。
+    /// 密码框不读。
     #[serde(default = "default_true")]
     pub context_read_caret: bool,
     /// 不读文字的应用:前台是这些应用时不读光标前后的文字(应用名、标题和最近几句照旧)。
-    /// Windows 上写可执行文件名(`KeePass.exe`),macOS 上写应用名(`1Password`),不分大小写,
-    /// `.exe` 可写可不写。默认是几个密码管理器。
+    /// Windows 上写可执行文件名(`KeePass.exe`),macOS 上写应用名(`1Password`),Linux 上写
+    /// 程序名(`keepassxc`,X11 下才认得出前台应用),不分大小写,`.exe` 可写可不写。默认是几个
+    /// 密码管理器。
     #[serde(default = "default_context_excluded_apps")]
     pub context_excluded_apps: Vec<String>,
     /// 首次启动向导(F1)走完 / 跳过了没有。
