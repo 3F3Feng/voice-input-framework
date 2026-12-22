@@ -17,7 +17,7 @@ pub struct Alternative {
     pub end: usize,
     pub text: String,
     pub options: Vec<String>,
-    /// 备选从哪来的(`llm` / `asr` / …),只用来排查问题。
+    /// 备选从哪来的(`vocabulary` / `context` / `llm` / `asr`),只用来排查问题。
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub source: String,
 }

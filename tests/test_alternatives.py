@@ -255,10 +255,11 @@ class TestFind:
         assert [a["source"] for a in found] == ["asr", "llm", "asr"]
 
     def test_overlapping_spots_are_marked_once(self):
-        # 整理改了「静」,识别对「静态」也没把握:只留整理那一处
+        # 整理改了「静」,识别对「静态」也没把握:标一处,备选并在一起
         source, final = "是静态条件", "是竞态条件"
-        heard = Hearing(source, (Doubt(1, 3, ("动态",), 0.3),), ((1, 3),))
-        assert marked(alt.find(final, source, heard)) == [("竞态", ["静态"])]
+        heard = Hearing(source, (Doubt(2, 3, ("太",), 0.3),), ((1, 3),))
+        assert marked(alt.find(final, source, heard)) == [("竞态", ["静态", "竞太"])]
+        # 互相错开的只留靠前(更没把握)的那处
         text = "静态条件"
         heard = Hearing(text, (Doubt(0, 2, ("竞态",), 0.1), Doubt(1, 3, ("太条",), 0.3)))
         assert marked(alt.find(text, text, heard)) == [("态条", ["太条"])]

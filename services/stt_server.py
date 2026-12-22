@@ -39,7 +39,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from services.diarize_engine import DIARIZE_ENABLED, DiarizationEngine
-from services import alternatives, model_catalog, segmenter, spoken_numbers, vocabulary
+from services import (
+    alternatives,
+    homophones,
+    model_catalog,
+    segmenter,
+    spoken_numbers,
+    vocabulary,
+)
 from services.dictation_context import DictationContext
 from services.audio_io import UnsupportedAudio, decode_to_pcm16k
 from services.stt_engine import (
@@ -374,7 +381,10 @@ def unpolished_text(text: str) -> str:
 
 
 async def find_alternatives(
-    final: str, transcript: str, hearing: alternatives.Hearing | None
+    final: str,
+    transcript: str,
+    hearing: alternatives.Hearing | None,
+    context: DictationContext | None = None,
 ) -> list[dict]:
     """这句话的词语备选(services/alternatives.py)。`final` 是要打出去的文字,`transcript` 是识别的
     结果(替换规则已经换过)。出了错就当没有备选:它不能弄丢一句已经识别好的话。
@@ -387,7 +397,12 @@ async def find_alternatives(
     try:
         # 对齐两份文字是纯计算,很长的口述要几十毫秒,不占着事件循环。
         found = await asyncio.to_thread(
-            alternatives.find, final, unpolished_text(transcript), hearing
+            alternatives.find,
+            final,
+            unpolished_text(transcript),
+            hearing,
+            vocabulary.spellings(VOCABULARY),
+            context.all_text() if context else "",
         )
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Finding alternatives failed: {e}")
@@ -447,6 +462,8 @@ async def lifespan(app: FastAPI):
     logger.info(f"Default model: {STT_MODEL}")
     # 后台加载模型（非阻塞）
     asyncio.create_task(engine.load())
+    if alternatives.enabled():
+        asyncio.get_running_loop().run_in_executor(None, homophones.warm_up)
     yield
     logger.info("STT Service shutting down")
 
@@ -1316,7 +1333,9 @@ async def websocket_stream(websocket: WebSocket):
                 "model": result.model,
             }
             # 词语备选(services/alternatives.py)。有才带;老客户端不认它,忽略即可。
-            if found := await find_alternatives(processed_text, result.text, result.hearing):
+            if found := await find_alternatives(
+                processed_text, result.text, result.hearing, dictation_ctx
+            ):
                 message["alternatives"] = found
             await _safe_send(message)
             logger.info(

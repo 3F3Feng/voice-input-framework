@@ -42,7 +42,6 @@ def main() -> None:
     import uvicorn
 
     import services.stt_server as stt
-    from shared.data_types import TranscriptionResult
 
     engine = stt.engine
 
@@ -54,7 +53,7 @@ def main() -> None:
     async def fake_transcribe(audio: bytes, language: str = "auto", context: str | None = None):
         seconds = len(audio) / 32000
         silent = not any(audio)
-        return TranscriptionResult(
+        return stt.TranscriptionResult(
             text="" if silent else f"heard {seconds:.1f} seconds",
             language="en" if language == "auto" else language,
             is_final=True,

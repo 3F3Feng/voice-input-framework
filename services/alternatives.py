@@ -11,6 +11,8 @@
 备选从哪来(`source`):
 
 - `llm`:**整理改过的词**,原来的写法就是备选(`changed_words`)。不花时间,正好兜住「模型改错了」。
+- `vocabulary` / `context`:**同音词**,和个人词库、光标前后的文字里的词读音一样、写法不同
+  (services/homophones.py)。识别很有把握却写错了的,只有这样抓得到。
 - `asr`:**识别没把握的词**(`Hearing`)。Qwen3-ASR 的 llama.cpp 版每写一个 token,顺手记下当时的
   前几名(`services/qwen_asr_gguf.py`);第二名的概率够大,就把它当备选。别的识别引擎没有这一项。
 
@@ -27,7 +29,9 @@ import os
 import re
 from bisect import bisect_right
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+
+from services.homophones import from_context, from_vocabulary
 
 #: 一句话最多标几处、一处最多列几个备选。
 MAX_SPOTS = 3
@@ -364,6 +368,14 @@ class Spot:
     source: str
 
 
+def _tokens_in(heard: Hearing, text: str) -> list[tuple[int, int]]:
+    """识别时词的边界,在 `text` 里的位置;动过的词没有。"""
+    if not heard.tokens:
+        return []
+    al = _Alignment(heard.text, text)
+    return [span for span in (al.carry(s, e) for s, e in heard.tokens) if span is not None]
+
+
 def doubtful_words(heard: Hearing, final: str) -> list[Spot]:
     """识别没把握的词里,最后还原样留在 `final` 里的。越没把握的越靠前。"""
     if not heard.doubts:
@@ -377,33 +389,56 @@ def doubtful_words(heard: Hearing, final: str) -> list[Spot]:
     return spots
 
 
-def find(final: str, source: str, heard: Hearing | None = None) -> list[dict]:
+def same_sound(
+    heard: Hearing, final: str, vocabulary: Sequence[str], context: str
+) -> tuple[list[Spot], list[Spot]]:
+    """和个人词库、前后文里的词同音不同字的:(词库的, 前后文的)。见 services/homophones.py。"""
+    if not vocabulary and not context:
+        return [], []
+    words = _tokens_in(heard, final)
+    return (
+        [Spot(s, e, (w,), "vocabulary") for s, e, w in from_vocabulary(final, vocabulary, words)],
+        [Spot(s, e, (w,), "context") for s, e, w in from_context(final, context, words)],
+    )
+
+
+def find(
+    final: str,
+    source: str,
+    heard: Hearing | None = None,
+    vocabulary: Sequence[str] = (),
+    context: str = "",
+) -> list[dict]:
     """这句话的备选,可以直接放进 `result` 消息。没有时是空表。
 
     `final` 是打出去的文字;`source` 是整理之前的(没经过整理时和 `final` 一样);`heard` 是识别时
-    的把握,引擎给不出时为 None。标不下时先留整理改过的,再按没把握的程度留识别的。
+    的把握,引擎给不出时为 None。`vocabulary` 是个人词库里的词,`context` 是光标前后的文字。
+
+    标不下时按可信的程度留:词库里的、前后文里的、整理改过的、识别没把握的(越没把握越先)。
     """
     heard = heard or Hearing("")
-    tokens: list[tuple[int, int]] = []
-    if source != final and heard.tokens:
-        # 词的边界是对识别原文的,替换规则和转数字之后位置可能变了
-        to_source = _Alignment(heard.text, source)
-        tokens = [t for t in (to_source.carry(s, e) for s, e in heard.tokens) if t is not None]
+    from_words, from_nearby = same_sound(heard, final, vocabulary, context)
+    # 词的边界是对识别原文的,替换规则和转数字之后位置可能变了
+    changed = changed_words(source, final, _tokens_in(heard, source) if source != final else ())
     kept: list[Spot] = []
-    for spot in [*changed_words(source, final, tokens), *doubtful_words(heard, final)]:
-        if any(spot.start < k.end and k.start < spot.end for k in kept):
+    for spot in [*from_words, *from_nearby, *changed, *doubtful_words(heard, final)]:
+        clash = [i for i, k in enumerate(kept) if spot.start < k.end and k.start < spot.end]
+        if not clash:
+            if len(kept) < MAX_SPOTS and _distinct(spot.options, final[spot.start : spot.end]):
+                kept.append(spot)
             continue
-        options = _distinct(spot.options, final[spot.start : spot.end])
-        if options:
-            kept.append(Spot(spot.start, spot.end, options, spot.source))
-        if len(kept) == MAX_SPOTS:
-            break
+        whole = kept[clash[0]]
+        if whole.start <= spot.start and spot.end <= whole.end:
+            # 落在已经标了的词里(标了「时峰」,识别对「峰」也没把握):补成整个词,并进它的备选
+            head, tail = final[whole.start : spot.start], final[spot.end : whole.end]
+            more = tuple(head + option + tail for option in spot.options)
+            kept[clash[0]] = replace(whole, options=whole.options + more)
     return [
         {
             "start": s.start,
             "end": s.end,
             "text": final[s.start : s.end],
-            "options": list(s.options),
+            "options": list(_distinct(s.options, final[s.start : s.end])),
             "source": s.source,
         }
         for s in sorted(kept, key=lambda s: s.start)

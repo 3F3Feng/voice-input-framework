@@ -57,12 +57,14 @@ def parse(entries: list[str]) -> Vocabulary:
     return vocab
 
 
+def spellings(vocab: Vocabulary) -> list[str]:
+    """用户要的写法:热词加上规则右边的,不重复。"""
+    return list(dict.fromkeys([*vocab.hotwords, *(right for _, right in vocab.rules)]))
+
+
 def context_text(vocab: Vocabulary) -> str | None:
     """交给识别模型的上下文:热词加上规则的正确写法。"""
-    words: list[str] = []
-    for w in [*vocab.hotwords, *(right for _, right in vocab.rules)]:
-        if w not in words:
-            words.append(w)
+    words = spellings(vocab)
     if not words:
         return None
     text = ""
@@ -133,8 +135,7 @@ def apply_rules(text: str, vocab: Vocabulary) -> str:
 def number_words(vocab: Vocabulary) -> list[str]:
     """写法里带着汉字 / 英文数词的词(「三六零」「五月天」「Seven Eleven」):用户就要这个写法,
     LLM 服务把口述的数字转成阿拉伯数字时要避开它们。"""
-    words = [*vocab.hotwords, *(right for _, right in vocab.rules)]
-    return [w for w in dict.fromkeys(words) if spoken_numbers.has_number_word(w)]
+    return [w for w in spellings(vocab) if spoken_numbers.has_number_word(w)]
 
 
 def llm_hint(vocab: Vocabulary) -> str | None:

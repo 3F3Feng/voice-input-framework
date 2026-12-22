@@ -76,6 +76,10 @@ class DictationContext:
     def is_empty(self) -> bool:
         return not (self.before or self.after or self.title)
 
+    def all_text(self) -> str:
+        """收到的全部文字连在一起:词语备选拿它找同音的词(services/homophones.py)。"""
+        return "\n".join(p for p in (self.title, self.before, self.after) if p)
+
     def llm_before(self) -> str:
         return self.before[-LLM_BEFORE_CHARS:]
 
