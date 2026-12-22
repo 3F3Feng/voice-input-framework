@@ -10,6 +10,11 @@ mod stt;
 #[allow(dead_code)]
 mod i18n;
 
+// stt.rs 从 `result` 消息里读词语备选;它自己的单测也跟着在这里跑一遍。
+#[path = "../../src-tauri/src/alternatives.rs"]
+#[allow(dead_code)]
+mod alternatives;
+
 mod live;
 
 use stt::{SttClient, StreamEvent};
@@ -54,9 +59,32 @@ fn stream_event_stt_result_json() {
 
 #[test]
 fn stream_event_final_result_json() {
-    let ev = StreamEvent::FinalResult { text: "hi".into(), llm_latency_ms: Some(12.5), llm_error: None };
+    let ev = StreamEvent::FinalResult {
+        text: "hi".into(),
+        llm_latency_ms: Some(12.5),
+        llm_error: None,
+        alternatives: Vec::new(),
+    };
     let json = serde_json::to_string(&ev).unwrap();
+    // 没有备选时不带这个键:前端拿到的和以前一字不差。
     assert_eq!(json, r#"{"type":"result","text":"hi","llm_latency_ms":12.5}"#);
+}
+
+#[test]
+fn stream_event_final_result_carries_alternatives() {
+    let msg = serde_json::json!({
+        "type": "result",
+        "text": "😀静态条件",
+        "alternatives": [{"start": 1, "end": 3, "text": "静态", "options": ["竞态"], "source": "llm"}]
+    });
+    let ev = StreamEvent::FinalResult {
+        text: "😀静态条件".into(),
+        llm_latency_ms: None,
+        llm_error: None,
+        alternatives: alternatives::of_message(&msg, "😀静态条件"),
+    };
+    let json = serde_json::to_value(&ev).unwrap();
+    assert_eq!(json["alternatives"], msg["alternatives"]);
 }
 
 #[test]
@@ -65,6 +93,7 @@ fn stream_event_final_result_carries_llm_error() {
         text: "原文".into(),
         llm_latency_ms: Some(0.0),
         llm_error: Some("连不上 LLM 服务".into()),
+        alternatives: Vec::new(),
     };
     let json = serde_json::to_string(&ev).unwrap();
     assert!(json.contains(r#""llm_error":"连不上 LLM 服务""#), "{}", json);

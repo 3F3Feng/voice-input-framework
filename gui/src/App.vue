@@ -867,7 +867,18 @@
         </div>
         <div class="history-scroll">
           <div v-for="item in history" :key="item.id" class="history-item" @click="openHistory(item)" :title="item.text">
-            <span class="history-text">{{ item.text }}</span>
+            <span v-if="!item.alternatives?.length" class="history-text">{{ item.text }}</span>
+            <!-- 有没把握的词:整条折行显示(太长的只留词的前后文),词上画标记,点一下在下面列出别的写法。 -->
+            <span v-else class="history-text with-alts"><template v-for="(seg, i) in segmentsOf(item.text, item.alternatives)" :key="i"><button
+              v-if="seg.alt" class="alt-word" :class="{ open: isAltOpen(item, seg.alt) }" :aria-expanded="isAltOpen(item, seg.alt)"
+              :title="t('可能听错了,点一下看别的写法', 'Might be misheard — click for other options')"
+              @click.stop="toggleAlt(item, seg.alt)">{{ seg.text }}</button><template v-else>{{ seg.text }}</template></template></span>
+            <template v-for="alt in item.alternatives" :key="alt.start">
+              <div v-if="isAltOpen(item, alt)" class="alt-options" @click.stop>
+                <span class="alt-hint">{{ t('换成', 'Change to') }}</span>
+                <button v-for="option in alt.options" :key="option" class="alt-option" @click="chooseAlt(item, alt, option)">{{ option }}</button>
+              </div>
+            </template>
             <div class="history-meta">
               <span class="history-time">{{ fmtHistoryTime(item.ts) }}{{ item.original ? t(' · 已整理', ' · polished') : '' }}{{ item.model ? ` · ${item.model}` : '' }}</span>
               <span class="history-ops">
@@ -904,6 +915,7 @@ import SettingRow from "./SettingRow.vue";
 import ToggleSwitch from "./ToggleSwitch.vue";
 import Icon from "./Icon.vue";
 import { t, applyLanguagePref } from "./i18n";
+import { segmentsOf, type Alternative } from "./alternatives";
 
 // ── Types ──
 interface ModelInfo {
@@ -994,7 +1006,7 @@ interface VoiceInputConfig {
   _version: string;
 }
 /** 与 src-tauri/src/history.rs 的 HistoryEntry 对应。`original` 只在和结果不同时才有。 */
-interface HistoryEntry { id: number; ts: number; text: string; original?: string | null; model?: string | null; }
+interface HistoryEntry { id: number; ts: number; text: string; original?: string | null; model?: string | null; alternatives?: Alternative[]; }
 /** `auto-input` 事件:Rust 转写完自动输出的结果(input.rs `AutoInputReport`,形状有测试钉着)。 */
 type AutoInputReport =
   | { kind: "inserted" }
@@ -1877,11 +1889,11 @@ async function transcribeFile() {
   stopProcessingTimer();
 }
 
-async function addToHistory(text: string, original: string) {
+async function addToHistory(text: string, original: string, alternatives: Alternative[] = []) {
   if (!text.trim()) return;
   // 「保存识别历史」关着时 Rust 只把它留在内存里,不写盘;这里不用分情况。
   try {
-    const entry = await invoke<HistoryEntry | null>("history_add", { text, original: original || null });
+    const entry = await invoke<HistoryEntry | null>("history_add", { text, original: original || null, alternatives });
     currentHistory = entry ? { id: entry.id, text } : null;
   } catch (e) { toast(t(`识别历史没存上: ${e}`, `Couldn't save to history: ${e}`), "err"); }
   // 上次留下的搜索词会把刚说的这条过滤掉,关掉结果卡片时列表里找不到它。
@@ -1892,6 +1904,26 @@ async function addToHistory(text: string, original: string) {
 async function deleteHistory(id: number) {
   try { await invoke("history_delete", { id }); }
   catch (e) { toast(t(`删除失败: ${e}`, `Delete failed: ${e}`), "err"); }
+  await refreshHistory();
+}
+
+/** 哪一条的哪个词正列着备选。 */
+const openAlt = ref<{ id: number; start: number } | null>(null);
+function isAltOpen(item: HistoryEntry, alt: Alternative): boolean {
+  return openAlt.value?.id === item.id && openAlt.value.start === alt.start;
+}
+function toggleAlt(item: HistoryEntry, alt: Alternative) {
+  openAlt.value = isAltOpen(item, alt) ? null : { id: item.id, start: alt.start };
+}
+/** 换掉一个词并存进历史。换下来的那个会变成它的备选,点错了还能换回来。
+ *  只改历史:已经打进别的应用里的字不动。 */
+async function chooseAlt(item: HistoryEntry, alt: Alternative, option: string) {
+  openAlt.value = null;
+  try {
+    const changed = await invoke<HistoryEntry | null>("history_choose_alternative", { id: item.id, start: alt.start, option });
+    // 不进日志:里面是用户说的话。
+    if (changed) toast(t(`已换成「${option}」`, `Changed to “${option}”`), "ok", false, "alternative");
+  } catch (e) { toast(t(`没换成: ${e}`, `Couldn't change it: ${e}`), "err", true, "alternative"); }
   await refreshHistory();
 }
 
@@ -1981,6 +2013,7 @@ async function saveEditsToHistory() {
 /** 点历史里的一条:放回结果框,可以改、可以对照原文。 */
 function openHistory(item: HistoryEntry) {
   saveEditsToHistory();  // 换条之前,把正在改的那条先存上
+  openAlt.value = null;
   currentHistory = { id: item.id, text: item.text };
   result.value = item.text;
   resultOriginal.value = item.original || "";
@@ -3867,6 +3900,8 @@ async function doInstallUpdate() {
 // ── Result ──
 /** 这一次转写的 STT 原文(`transcribe-progress` 里的 stt_result),等最终结果来了再用。 */
 let pendingOriginal = "";
+/** 同一次转写里没把握的词(`transcribe-progress` 里的 result);老服务端没有这一项。 */
+let pendingAlternatives: Alternative[] = [];
 function resetResult() {
   saveEditsToHistory();
   currentHistory = null;
@@ -3875,6 +3910,7 @@ function resetResult() {
   resultView.value = "final";
   resultOpen.value = false;
   pendingOriginal = "";
+  pendingAlternatives = [];
 }
 /** 按钮作用于眼前显示的那份:切到「原文」时复制 / 输入的就是原文。 */
 const shownResult = computed(() =>
@@ -4080,6 +4116,7 @@ onMounted(async () => {
     if (data?.type === "llm_start" || data?.type === "llm_progress") llmProcessing.value = true;
     // 服务端在最终结果之前先发一条 STT 原文,LLM 改写过的话靠它对照。
     if (data?.type === "stt_result" && typeof data.text === "string") pendingOriginal = data.text;
+    if (data?.type === "result") pendingAlternatives = data.alternatives ?? [];
   });
 
   listen<string>("transcribe-done", (event) => {
@@ -4089,13 +4126,15 @@ onMounted(async () => {
     const text = event.payload;
     if (text) {
       const original = pendingOriginal.trim();
+      const alternatives = pendingAlternatives;
       pendingOriginal = "";
+      pendingAlternatives = [];
       result.value = text;
       // 忽略首尾空白再比,和 history.rs 的 normalize_original 同一个口径。
       resultOriginal.value = original && original !== text.trim() ? original : "";
       resultView.value = "final";
       resultOpen.value = true;
-      addToHistory(text, resultOriginal.value);
+      addToHistory(text, resultOriginal.value, alternatives);
       // 向导的「试一下」自己会显示结果,这里再弹一条就盖在向导上了。
       if (!showOnboarding.value) toast(t("识别完成", "Transcription done"), "ok", true, "transcribe");
       // 自动输入不在这里做:Rust 转写完就自己送出去,做完发 `auto-input`(见下面)。
@@ -4122,6 +4161,7 @@ onMounted(async () => {
   const NO_SPEECH = "没有录到声音";
   listen<string>("transcribe-error", (event) => {
     pendingOriginal = "";
+    pendingAlternatives = [];
     loading.value = false;
     llmProcessing.value = false;
     stopProcessingTimer();
@@ -4487,6 +4527,16 @@ details.fold[open] > .fold-sum { border-bottom: 1px solid var(--border); }
 .history-item { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; cursor: pointer; transition: all 0.15s; display: flex; flex-direction: column; gap: 2px; }
 .history-item:hover { border-color: var(--blue); }
 .history-text { font-size: 0.82rem; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 没把握的词:黄色虚线,点开后变实。有标记的条目折行显示,不然标记可能在省略号后面。 */
+.history-text.with-alts { white-space: normal; overflow: visible; overflow-wrap: anywhere; line-height: 1.6; }
+.alt-word { font: inherit; color: inherit; background: none; border: none; border-bottom: 2px dotted var(--yellow); border-radius: 2px 2px 0 0; padding: 0; line-height: 1.25; cursor: pointer; }
+.alt-word:hover, .alt-word.open { background: rgba(251, 191, 36, 0.18); }
+.alt-word.open { border-bottom-style: solid; }
+.alt-word:focus-visible, .alt-option:focus-visible { outline: 2px solid var(--blue); outline-offset: 1px; }
+.alt-options { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 4px 0; cursor: default; }
+.alt-hint { font-size: 0.68rem; color: var(--muted); }
+.alt-option { background: var(--surface); color: var(--text); border: 1px solid var(--border-strong); border-radius: 6px; font: inherit; font-size: 0.8rem; padding: 3px 10px; cursor: pointer; }
+.alt-option:hover { color: var(--blue); border-color: var(--blue); }
 .history-meta { display: flex; align-items: center; justify-content: space-between; gap: 6px; min-height: 20px; }
 .history-time { font-size: 0.65rem; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 /* 每条的操作平时收着,悬停 / 键盘聚焦时才出来,列表看着不乱。 */

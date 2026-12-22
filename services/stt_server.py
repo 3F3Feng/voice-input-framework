@@ -39,7 +39,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from services.diarize_engine import DIARIZE_ENABLED, DiarizationEngine
-from services import model_catalog, segmenter, spoken_numbers, vocabulary
+from services import alternatives, model_catalog, segmenter, spoken_numbers, vocabulary
 from services.dictation_context import DictationContext
 from services.audio_io import UnsupportedAudio, decode_to_pcm16k
 from services.stt_engine import (
@@ -371,6 +371,31 @@ def unpolished_text(text: str) -> str:
     except Exception as e:  # noqa: BLE001
         logger.warning(f"Converting spoken numbers failed, using the text as is: {e}")
         return text
+
+
+async def find_alternatives(
+    final: str, transcript: str, hearing: alternatives.Hearing | None
+) -> list[dict]:
+    """这句话的词语备选(services/alternatives.py)。`final` 是要打出去的文字,`transcript` 是识别的
+    结果(替换规则已经换过)。出了错就当没有备选:它不能弄丢一句已经识别好的话。
+
+    整理前的那份用 `unpolished_text`,和 LLM 拿到的一样,规则转的数字就不会算成「模型改的」。
+    """
+    if not final.strip() or not alternatives.enabled():
+        return []
+    started = time.perf_counter()
+    try:
+        # 对齐两份文字是纯计算,很长的口述要几十毫秒,不占着事件循环。
+        found = await asyncio.to_thread(
+            alternatives.find, final, unpolished_text(transcript), hearing
+        )
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"Finding alternatives failed: {e}")
+        return []
+    # 只记有几处、花了多久,不记是哪些词。
+    sources = ", ".join(a["source"] for a in found) or "none"
+    logger.info(f"Alternatives: {sources} in {(time.perf_counter() - started) * 1000:.1f}ms")
+    return found
 
 
 # ============== LLM 模型名缓存(R29)==============
@@ -1035,12 +1060,15 @@ async def websocket_stream(websocket: WebSocket):
     detected_language: str | None = None
     #: 客户端发来的光标前后的文字(上下文感知);没发、或者关了时为 None。
     dictation_ctx: DictationContext | None = None
+    #: 分段模式下各段写出来的字有多少把握(词语备选用),按先后。
+    hearings: list[alternatives.Hearing | None] = []
 
     async def transcribe_segment(pcm: bytes, context: str | None) -> str:
         nonlocal detected_language
         result = await engine.transcribe(pcm, language=language, context=context)
         if result.text.strip():
             detected_language = result.language
+            hearings.append(result.hearing)
         return result.text
 
     async def report_segment(index: int, text: str, audio_s: float) -> None:
@@ -1206,6 +1234,7 @@ async def websocket_stream(websocket: WebSocket):
                     # 松手之后等 STT 的时间,也就是用户实际多等的那一段。
                     stt_latency_ms=(time.time() - stt_started) * 1000,
                     model=engine.current_model_name,
+                    hearing=alternatives.combine(hearings, full_text),
                 )
                 stt_compute_s = segments.compute_s
                 logger.info(
@@ -1273,21 +1302,23 @@ async def websocket_stream(websocket: WebSocket):
                 llm_latency = 0
                 llm_error = None
 
-            await _safe_send(
-                {
-                    "type": "result",
-                    "text": processed_text,
-                    "confidence": result.confidence,
-                    "language": result.language,
-                    "is_final": True,
-                    "stt_latency_ms": result.stt_latency_ms,
-                    "llm_latency_ms": llm_latency,
-                    # 后处理开着却没做成时的原因(此时 text 是原文,数字照样转了);没开或成功为 null。
-                    # 老客户端不认这个字段,忽略即可,协议向后兼容。
-                    "llm_error": llm_error,
-                    "model": result.model,
-                }
-            )
+            message = {
+                "type": "result",
+                "text": processed_text,
+                "confidence": result.confidence,
+                "language": result.language,
+                "is_final": True,
+                "stt_latency_ms": result.stt_latency_ms,
+                "llm_latency_ms": llm_latency,
+                # 后处理开着却没做成时的原因(此时 text 是原文,数字照样转了);没开或成功为 null。
+                # 老客户端不认这个字段,忽略即可,协议向后兼容。
+                "llm_error": llm_error,
+                "model": result.model,
+            }
+            # 词语备选(services/alternatives.py)。有才带;老客户端不认它,忽略即可。
+            if found := await find_alternatives(processed_text, result.text, result.hearing):
+                message["alternatives"] = found
+            await _safe_send(message)
             logger.info(
                 dictation_summary(
                     audio_s=received_bytes / 32000,

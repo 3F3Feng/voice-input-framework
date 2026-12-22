@@ -120,11 +120,14 @@ async fn fake_server(scripts: Vec<Script>, events: Log) -> String {
                             ))
                             .await
                             .unwrap();
-                            ws.send(Message::Text(
-                                json!({"type": "result", "text": text}).to_string(),
-                            ))
-                            .await
-                            .unwrap();
+                            let mut result = json!({"type": "result", "text": text});
+                            // 服务端 2.14.0 起,没把握的词带着备选一起回来
+                            if script.incremental {
+                                result["alternatives"] = json!([
+                                    {"start": 0, "end": 2, "text": "收到", "options": ["收录"], "source": "asr"}
+                                ]);
+                            }
+                            ws.send(Message::Text(result.to_string())).await.unwrap();
                             let _ = ws.close(None).await;
                             break;
                         }
@@ -180,6 +183,15 @@ async fn new_server_gets_audio_while_recording() {
         erx.recv().await,
         Some(stt::StreamEvent::SttResult { .. })
     ));
+    // 最终结果里的词语备选也带到了
+    match erx.recv().await {
+        Some(stt::StreamEvent::FinalResult { alternatives, .. }) => {
+            assert_eq!(alternatives.len(), 1);
+            assert_eq!(alternatives[0].text, "收到");
+            assert_eq!(alternatives[0].options, ["收录"]);
+        }
+        other => panic!("应该是最终结果: {other:?}"),
+    }
 }
 
 #[tokio::test]
