@@ -121,7 +121,7 @@ async fn fake_server(scripts: Vec<Script>, events: Log) -> String {
                             .await
                             .unwrap();
                             let mut result = json!({"type": "result", "text": text});
-                            // 服务端 2.14.0 起,没把握的词带着备选一起回来
+                            // 服务端 2.15.0 起,没把握的词带着备选一起回来
                             if script.incremental {
                                 result["alternatives"] = json!([
                                     {"start": 0, "end": 2, "text": "收到", "options": ["收录"], "source": "asr"}

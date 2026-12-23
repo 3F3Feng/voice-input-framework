@@ -188,5 +188,20 @@ def test_a_dictation_uses_the_vocabulary_and_the_text_around_the_cursor(monkeypa
 
 
 def test_all_the_context_text_is_searched():
-    ctx = DictationContext(before="前文", after="后文", title="标题", app="记事本")
-    assert ctx.all_text() == "标题\n前文\n后文"
+    ctx = DictationContext(before="前文", after="后文", title="标题", app="记事本", nearby="页面")
+    assert ctx.all_text() == "标题\n页面\n前文\n后文"
+
+
+@pytest.mark.parametrize(
+    "text, wrong, right",
+    [
+        ("我加了一把锁，静态的问题应该解决了。", "静态", "竞态"),
+        ("请把季报发给小童。", "小童", "晓彤"),
+    ],
+)
+def test_words_on_the_page_are_offered(text, wrong, right):
+    """识别和整理都没照页面上的字改过来的两句:页面上写着对的,就该标出来。"""
+    page = "周明\n15:32\n竞态条件那个问题复现了吗\n回复\n晓彤\n15:40\n还在看日志\n回复"
+    ctx = DictationContext.from_message({"type": "context", "nearby": page})
+    found = alt.find(text, text, context=ctx.all_text())
+    assert [(a["text"], a["options"], a["source"]) for a in found] == [(wrong, [right], "context")]

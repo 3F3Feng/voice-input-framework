@@ -1154,7 +1154,7 @@ async def websocket_stream(websocket: WebSocket):
                             on_segment=report_segment,
                         )
                         if dictation_ctx is not None:
-                            segments.set_preceding(dictation_ctx.before)
+                            segments.set_preceding(dictation_ctx.before, dictation_ctx.asr_nearby())
                         logger.info("Incremental (segmented) transcription enabled")
                     await _safe_send(
                         {
@@ -1171,7 +1171,7 @@ async def websocket_stream(websocket: WebSocket):
                     if dictation_ctx is not None:
                         logger.info(f"Dictation context received ({dictation_ctx.summary()})")
                         if segments is not None:
-                            segments.set_preceding(dictation_ctx.before)
+                            segments.set_preceding(dictation_ctx.before, dictation_ctx.asr_nearby())
 
                 elif msg_type == "cancel":
                     # 录音被放弃(Esc):已经转好的段、正在转的段一律作废,不回结果。
@@ -1269,6 +1269,7 @@ async def websocket_stream(websocket: WebSocket):
                             context=segmenter.segment_context(
                                 vocabulary.context_text(VOCABULARY),
                                 dictation_ctx.before if dictation_ctx else "",
+                                dictation_ctx.asr_nearby() if dictation_ctx else "",
                             ),
                         ),
                         "stt",

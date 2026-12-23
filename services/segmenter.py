@@ -89,10 +89,14 @@ def join_segments(texts: list[str]) -> str:
     return out
 
 
-def segment_context(hotwords: str | None, previous_text: str) -> str | None:
-    """下一段的识别上下文:热词在前,上一段的末尾一小截在后。"""
+def segment_context(hotwords: str | None, previous_text: str, nearby: str = "") -> str | None:
+    """下一段的识别上下文:热词在前,上一段的末尾一小截在后。
+
+    `nearby` 是页面上的文字(上下文感知,`DictationContext.asr_nearby`,已经截好),放中间:
+    离要识别的话最近的仍然是上一段。
+    """
     tail = previous_text.strip()[-CONTEXT_TAIL_CHARS:] if CONTEXT_TAIL_CHARS > 0 else ""
-    parts = [p for p in (hotwords, tail) if p]
+    parts = [p for p in (hotwords, nearby, tail) if p]
     return "\n".join(parts) or None
 
 
@@ -117,6 +121,8 @@ class SegmentedTranscriber:
         self._texts: list[str] = []
         #: 光标前已经写着的文字:还没有转好的段时,拿它当上下文。
         self._preceding = ""
+        #: 页面上的文字:每一段都带着(名字、术语在后面几段里也会出现)。
+        self._nearby = ""
         self._task: asyncio.Task | None = None
         self._error: BaseException | None = None
         self._finishing = False
@@ -148,13 +154,15 @@ class SegmentedTranscriber:
         del self._pending[:cut]
         self._task = asyncio.ensure_future(self._run(segment))
 
-    def set_preceding(self, text: str) -> None:
-        """光标前已经写着的文字(上下文感知)。只影响之后才开始转的段:正在转的那段来不及了。"""
+    def set_preceding(self, text: str, nearby: str = "") -> None:
+        """光标前已经写着的文字,和页面上的文字(上下文感知)。只影响之后才开始转的段:
+        正在转的那段来不及了。"""
         self._preceding = text or ""
+        self._nearby = nearby or ""
 
     def _context(self) -> str | None:
         previous = next((t for t in reversed(self._texts) if t.strip()), self._preceding)
-        return segment_context(self._hotwords, previous)
+        return segment_context(self._hotwords, previous, self._nearby)
 
     async def _timed(self, pcm: bytes) -> str:
         started = time.perf_counter()

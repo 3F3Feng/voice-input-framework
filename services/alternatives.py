@@ -11,7 +11,7 @@
 备选从哪来(`source`):
 
 - `llm`:**整理改过的词**,原来的写法就是备选(`changed_words`)。不花时间,正好兜住「模型改错了」。
-- `vocabulary` / `context`:**同音词**,和个人词库、光标前后的文字里的词读音一样、写法不同
+- `vocabulary` / `context`:**同音词**,和个人词库、光标前后或页面上的文字里的词读音一样、写法不同
   (services/homophones.py)。识别很有把握却写错了的,只有这样抓得到。
 - `asr`:**识别没把握的词**(`Hearing`)。Qwen3-ASR 的 llama.cpp 版每写一个 token,顺手记下当时的
   前几名(`services/qwen_asr_gguf.py`);第二名的概率够大,就把它当备选。别的识别引擎没有这一项。
@@ -412,7 +412,7 @@ def find(
     """这句话的备选,可以直接放进 `result` 消息。没有时是空表。
 
     `final` 是打出去的文字;`source` 是整理之前的(没经过整理时和 `final` 一样);`heard` 是识别时
-    的把握,引擎给不出时为 None。`vocabulary` 是个人词库里的词,`context` 是光标前后的文字。
+    的把握,引擎给不出时为 None。`vocabulary` 是个人词库里的词,`context` 是光标前后和页面上的文字。
 
     标不下时按可信的程度留:词库里的、前后文里的、整理改过的、识别没把握的(越没把握越先)。
     """
