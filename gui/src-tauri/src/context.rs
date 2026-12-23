@@ -10,7 +10,8 @@
 //!   最近输进**同一个窗口**(应用名 + 标题相同)的几句,当作「光标前的文字」(`history`)。
 //!
 //! 读到的光标前文字还用在输出那一步:前一句没有结尾标点(「聊天」预设把整段最后的句号省掉)时,
-//! 给这一句前面补上,见 [`separator`]。
+//! 给这一句前面补上,见 [`separator`]。读不到时(微信),上一句输进去之后没碰过键盘鼠标的话,
+//! 光标前就是那一句,照样能补,见 [`separator_for`] 和 input_watch.rs。
 //!
 //! 设置里「上下文感知」关掉就什么都不发。只发给自己配的识别服务;服务端日志只记长度。
 
@@ -21,6 +22,7 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 
 use crate::caret::CaretText;
+use crate::input_watch;
 
 /// 最近输进去的几句,多久以内的还算「前文」。
 pub const RECENT_WINDOW: Duration = Duration::from_secs(10 * 60);
@@ -112,8 +114,33 @@ pub fn remember_output(window: &Foreground, text: &str) {
     }
 }
 
+/// 刚输进去的那一句和它输进的窗口。只在读不到光标前文字时拿来补标点([`separator_for`])。
+static LAST_OUTPUT: Mutex<Option<Recent>> = Mutex::new(None);
+
+/// 要往前台窗口里输字了:上一句作废,也先别看键盘 —— 我们模拟的 Ctrl+V 不是用户按的。
+pub fn begin_output() {
+    input_watch::disarm();
+    if let Ok(mut last) = LAST_OUTPUT.lock() {
+        last.take();
+    }
+}
+
+/// 一句话刚输进 `window`:记下来,并从现在开始看用户碰没碰过键盘鼠标。要在输完之后马上调:
+/// 晚了就漏掉用户紧接着按的回车。
+pub fn finish_output(window: &Foreground, text: &str) {
+    if let Ok(mut last) = LAST_OUTPUT.lock() {
+        *last = Some(Recent {
+            window: window.clone(),
+            text: text.to_string(),
+            at: Instant::now(),
+        });
+    }
+    input_watch::arm();
+}
+
 /// 记着的句子全部忘掉(设置里关掉上下文感知时)。读到的光标前后文字也一起丢掉。
 pub fn forget_outputs() {
+    begin_output();
     if let Ok(mut recent) = RECENT.lock() {
         recent.clear();
     }
@@ -227,16 +254,42 @@ pub fn is_excluded(app: &str, excluded: &[String]) -> bool {
     !app.is_empty() && excluded.iter().any(|e| strip(e) == app)
 }
 
-/// 输出前问一句:这一句前面要补什么(见 [`separator`])。拿的是这次录音开始时读到的光标文字,
-/// 窗口换了(录音时切到了别的窗口)就不补。只用一次。
-pub fn separator_for(window: &Foreground, text: &str) -> &'static str {
-    let Some((captured, caret)) = LAST_CARET.lock().ok().and_then(|mut l| l.take()) else {
-        return "";
-    };
-    if &captured != window {
-        return "";
+/// 输出前问一句:这一句前面要补什么(见 [`separator`]),和凭什么这么定的(写日志用,不含内容)。
+///
+/// 先看这次录音开始时读到的光标文字,窗口换了(录音时切到了别的窗口)就不补,只用一次。没读到
+/// (微信这类应用、读文字关着、「不读的应用」)就看上一句:也输进了这个窗口、之后用户没按过键
+/// 也没点过鼠标,光标就还在那一句末尾。
+pub fn separator_for(window: &Foreground, text: &str) -> (&'static str, &'static str) {
+    match LAST_CARET.lock().ok().and_then(|mut l| l.take()) {
+        Some((captured, caret)) if &captured == window => (
+            separator(&caret.before, &caret.after, text),
+            "读到的光标前文字",
+        ),
+        Some(_) => ("", "录音时换了窗口"),
+        None => separator_after_last_output(window, text, input_watch::untouched()),
     }
-    separator(&caret.before, &caret.after, text)
+}
+
+/// `untouched`:上一句输进去之后用户什么都没碰过。碰过就不补:可能按回车发出去了(输入框空了),
+/// 也可能挪了光标、自己接着打了字。
+fn separator_after_last_output(
+    window: &Foreground,
+    text: &str,
+    untouched: bool,
+) -> (&'static str, &'static str) {
+    let Ok(last) = LAST_OUTPUT.lock() else {
+        return ("", "没读到光标前文字");
+    };
+    match last.as_ref() {
+        Some(last) if &last.window == window && last.at.elapsed() <= RECENT_WINDOW => {
+            if untouched {
+                (separator(&last.text, "", text), "刚输进去的上一句")
+            } else {
+                ("", "没读到光标前文字,上一句之后碰过键盘或鼠标")
+            }
+        }
+        _ => ("", "没读到光标前文字,这个窗口里也没有上一句"),
+    }
 }
 
 /// 输进去之前,这一句前面要不要补标点或空格。
@@ -527,7 +580,7 @@ mod tests {
         assert_eq!(normalize_title("  "), "");
     }
 
-    /// 下面两个测试动的是全局的 RECENT / LAST_CARET,测试是并行跑的,排个队。
+    /// 下面几个测试动的是全局的 RECENT / LAST_CARET / LAST_OUTPUT,测试是并行跑的,排个队。
     static GLOBALS: Mutex<()> = Mutex::new(());
 
     fn caret(before: &str, after: &str) -> CaretText {
@@ -600,15 +653,56 @@ mod tests {
         let w = win("WeChat.exe", "开黑群");
         begin_capture();
         capture(w.clone(), Some(caret("今天天气不错", "")));
-        assert_eq!(separator_for(&win("WeChat.exe", "家人群"), "我们出去玩吧"), "");
+        assert_eq!(separator_for(&win("WeChat.exe", "家人群"), "我们出去玩吧").0, "");
         capture(w.clone(), Some(caret("今天天气不错", "")));
-        assert_eq!(separator_for(&w, "我们出去玩吧"), "。");
-        assert_eq!(separator_for(&w, "我们出去玩吧"), "");
+        assert_eq!(separator_for(&w, "我们出去玩吧").0, "。");
+        assert_eq!(separator_for(&w, "我们出去玩吧").0, "");
         // 新的一次录音没读到光标文字:不能拿上一次的
         capture(w.clone(), Some(caret("今天天气不错", "")));
         begin_capture();
         capture(w.clone(), None);
-        assert_eq!(separator_for(&w, "我们出去玩吧"), "");
+        assert_eq!(separator_for(&w, "我们出去玩吧").0, "");
+    }
+
+    /// 微信:光标前的文字读不到,靠刚输进去的上一句。
+    #[test]
+    fn unreadable_apps_use_the_last_output_until_the_user_touches_anything() {
+        let _guard = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let w = win("Weixin.exe", "微信");
+        let sep = |window: &Foreground, untouched| {
+            separator_after_last_output(window, "我们出去玩吧", untouched).0
+        };
+        begin_output();
+        // 还没输过
+        assert_eq!(sep(&w, true), "");
+        finish_output(&w, "今天天气不错");
+        assert_eq!(sep(&w, true), "。");
+        // 按过回车(发出去了)、点过鼠标、自己打过字
+        assert_eq!(sep(&w, false), "");
+        // 别的窗口
+        assert_eq!(sep(&win("notepad.exe", "笔记"), true), "");
+        // 上一句自己有标点
+        finish_output(&w, "真的吗？");
+        assert_eq!(sep(&w, true), "");
+        // 正在输下一句、或者关掉了上下文感知:上一句作废
+        finish_output(&w, "今天天气不错");
+        begin_output();
+        assert_eq!(sep(&w, true), "");
+        finish_output(&w, "今天天气不错");
+        forget_outputs();
+        assert_eq!(sep(&w, true), "");
+    }
+
+    /// 读到了、但输入框是空的(消息刚发出去):以读到的为准,不能再拿上一句去补。
+    #[test]
+    fn an_empty_box_that_can_be_read_never_falls_back_to_the_last_output() {
+        let _guard = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let w = win("chrome.exe", "聊天");
+        finish_output(&w, "今天天气不错");
+        begin_capture();
+        capture(w.clone(), Some(caret("", "")));
+        assert_eq!(separator_for(&w, "我们出去玩吧"), ("", "读到的光标前文字"));
+        forget_outputs();
     }
 
     #[test]

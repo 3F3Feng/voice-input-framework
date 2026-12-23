@@ -629,6 +629,12 @@ pub fn start_listener(app: tauri::AppHandle, hotkey_keys: Vec<KeySpec>) {
             let mut released_since_start = false;
             // 快捷键本身含 Esc 时,Esc 不能兼任「取消」。
             let esc_cancels = cancels_recording(HotkeyKey::Escape, &hotkey_keys);
+            // 一句话输进去之后,顺带看用户碰没碰过键盘鼠标(快捷键自己不算),见 input_watch.rs。
+            let hotkey_vks: Vec<i32> = hotkey_keys
+                .iter()
+                .flat_map(|spec| spec.alts.iter().filter_map(hotkey_to_vk))
+                .collect();
+            let watched = crate::input_watch::watched_keys(&hotkey_vks);
 
             loop {
                 // Exit if a newer listener generation was registered.
@@ -636,6 +642,7 @@ pub fn start_listener(app: tauri::AppHandle, hotkey_keys: Vec<KeySpec>) {
                     eprintln!("[hotkey] Poller gen {} superseded, exiting", my_gen);
                     break;
                 }
+                crate::input_watch::poll(&watched);
 
                 // 每一项只要有一个候选键按下就算满足(不分左右时 Ctrl 有两个候选)。
                 let all_down = hotkey_keys

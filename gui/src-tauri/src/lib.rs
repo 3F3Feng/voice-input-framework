@@ -13,6 +13,7 @@ mod hotkey;
 mod i18n;
 mod indicator;
 mod input;
+mod input_watch;
 mod lan_share;
 mod loading;
 mod local_setup;
@@ -1429,7 +1430,7 @@ async fn auto_input(
         }
         // 前台切换是异步的,马上敲字会落进半路上的窗口。
         tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-        let result = deliver_text(&app, &text).await;
+        let result = deliver_text(&app, &text, None).await;
         // `hide:` 之后整个应用处于「隐藏」状态,之后悬浮胶囊 orderFront 也出不来。
         // 输完就解除隐藏,但不抢前台(主窗口本身已经藏起来了)。
         #[cfg(target_os = "macos")]
@@ -1445,7 +1446,7 @@ async fn auto_input(
         }
         return result;
     }
-    deliver_text(&app, &text).await
+    deliver_text(&app, &text, None).await
 }
 
 /// 转写完成后按设置把结果自动送进用户正在用的窗口,做完发 `auto-input` 给前端弹提示。
@@ -1492,7 +1493,11 @@ async fn auto_output_after_transcribe(app: &tauri::AppHandle, text: &str) {
         None
     };
     let text = match &window {
-        Some(w) => format!("{}{}", context::separator_for(w, text), text),
+        Some(w) => {
+            let (separator, basis) = context::separator_for(w, text);
+            log_info!("[output] 和前一句之间补「{}」(依据:{})", separator, basis);
+            format!("{}{}", separator, text)
+        }
         None => text.to_string(),
     };
     let text = text.as_str();
@@ -1502,7 +1507,7 @@ async fn auto_output_after_transcribe(app: &tauri::AppHandle, text: &str) {
             log_info!("[output] 本应用的窗口在前台,这一句没有自动输入");
             input::AutoInputReport::AppInFront
         }
-        input::AutoOutput::Deliver => match deliver_text(app, text).await {
+        input::AutoOutput::Deliver => match deliver_text(app, text, window.as_ref()).await {
             Ok(()) => {
                 log_info!(
                     "[output] 自动输入完成({:?},{} 字)",
@@ -1581,12 +1586,22 @@ async fn on_main_thread<T: Send + 'static>(
 ///
 /// 粘贴方式是默认的:逐字模拟键盘时,文本里的换行会变成回车键 —— 在聊天软件里
 /// 等于把没说完的话提前发出去;长文本逐字敲也慢,还会被激活的输入法截走。
-async fn deliver_text(app: &tauri::AppHandle, text: &str) -> Result<(), String> {
+///
+/// `window`:输进的是哪个窗口,给下一句补标点用(见 `context::separator_for`);不知道、用不着
+/// (上下文感知关着、从历史里重新输入)时 None。
+async fn deliver_text(
+    app: &tauri::AppHandle,
+    text: &str,
+    window: Option<&context::Foreground>,
+) -> Result<(), String> {
     use tauri_plugin_clipboard_manager::ClipboardExt;
+    /// 模拟的按键多久之后算落定:这之后按下的才是用户按的。
+    const KEYS_SETTLE: std::time::Duration = std::time::Duration::from_millis(30);
 
     if text.is_empty() {
         return Ok(());
     }
+    context::begin_output();
     let method = app
         .state::<AppState>()
         .config
@@ -1594,8 +1609,13 @@ async fn deliver_text(app: &tauri::AppHandle, text: &str) -> Result<(), String> 
         .map(|c| c.ui.input_method)
         .unwrap_or_default();
     if method == config::InputMethod::Type {
-        let text = text.to_string();
-        return on_main_thread(app, move || input::type_text(&text)).await;
+        let typed = text.to_string();
+        let result = on_main_thread(app, move || input::type_text(&typed)).await;
+        if let (Ok(()), Some(window)) = (&result, window) {
+            tokio::time::sleep(KEYS_SETTLE).await;
+            context::finish_output(window, text);
+        }
+        return result;
     }
     if method == config::InputMethod::Copy {
         return app
@@ -1612,9 +1632,14 @@ async fn deliver_text(app: &tauri::AppHandle, text: &str) -> Result<(), String> 
     tokio::time::sleep(std::time::Duration::from_millis(60)).await;
     // 必须在主线程上模拟按键,见 `on_main_thread`。
     let pasted = on_main_thread(app, input::press_paste).await;
+    // 不等下面那几百毫秒:用户可能紧接着就按回车发出去了。
+    tokio::time::sleep(KEYS_SETTLE).await;
+    if let (Ok(()), Some(window)) = (&pasted, window) {
+        context::finish_output(window, text);
+    }
     // 等目标应用把剪贴板读走再还原;还原前确认剪贴板里还是我们写的那段 ——
     // 这几百毫秒里用户自己复制了别的东西,就别把它覆盖掉。
-    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    tokio::time::sleep(std::time::Duration::from_millis(500) - KEYS_SETTLE).await;
     if let Some(prev) = previous {
         if app.clipboard().read_text().ok().as_deref() == Some(text) {
             let _ = app.clipboard().write_text(prev);
