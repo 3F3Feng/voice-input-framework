@@ -307,10 +307,11 @@ fn capture_context(
                 // 只记长度和耗时,不记内容。
                 match &caret {
                     Some(c) => log_info!(
-                        "[context] 读到光标前后的文字:前 {} 字、后 {} 字{},{} ms",
+                        "[context] 读到光标前后的文字:前 {} 字、后 {} 字{},页面上 {} 字,{} ms",
                         c.before.chars().count(),
                         c.after.chars().count(),
                         if c.exact { "" } else { "(只有整个框的值)" },
+                        c.nearby.chars().count(),
                         started.elapsed().as_millis()
                     ),
                     None => log_info!(

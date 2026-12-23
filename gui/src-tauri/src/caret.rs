@@ -2,7 +2,9 @@
 //!
 //! - **Windows**:UI Automation。焦点控件有 TextPattern 的,从选区(没选中时就是光标)往前取
 //!   [`BEFORE_CHARS`] 个字、往后取 [`AFTER_CHARS`] 个字;只有 ValuePattern 的(一些单行输入框)
-//!   取整个框的值,当光标在末尾。
+//!   取整个框的值,当光标在末尾。Chrome 内核的应用(Chrome、Edge、Electron)里,输入框的文字范围
+//!   能一直移到框外的页面上:光标前后的文字收在框里,框前面那一段页面文字(聊天窗口里就是上面的
+//!   对话)另外放在 [`CaretText::nearby`],见 `around_selection` 和 `page_before`。
 //! - **macOS**:辅助功能接口(模拟打字本来就要这个权限):`AXSelectedTextRange` 拿光标位置,
 //!   `AXStringForRange` 按范围取字;取不到的退到 `AXValue` 自己切。
 //! - **Linux**:AT-SPI2(走 D-Bus)。后台跟踪焦点事件记下有焦点的对象,读的时候用 Text 接口的
@@ -32,6 +34,9 @@ pub const READ_TIMEOUT: Duration = Duration::from_millis(150);
 pub const BEFORE_CHARS: usize = 300;
 /// 光标后取多少字。
 pub const AFTER_CHARS: usize = 100;
+/// 输入框外面、页面上在它前面的文字取多少字。里面夹着按钮名、时间、空行,服务端去掉这些之后
+/// 最多用 300 字,所以多取一些。实测取 1000 字 12–16 毫秒。
+pub const NEARBY_CHARS: usize = 1000;
 
 /// 读到的光标前后的文字。
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -42,6 +47,9 @@ pub struct CaretText {
     pub after: String,
     /// 光标位置是读到的。false:只读到了整个框的值,当光标在末尾(`after` 为空)。
     pub exact: bool,
+    /// 输入框外面、页面上在它前面的文字(只有 Windows 上 Chrome 内核的应用有)。它不在光标前,
+    /// 不能拿来补标点,只发给识别服务当参考。
+    pub nearby: String,
 }
 
 /// 还没回来的读取线程数。碰上卡死的应用时线程会挂一阵(系统自己的超时才放它回来),
@@ -94,12 +102,14 @@ fn tidy(text: CaretText) -> CaretText {
         before: before.chars().skip(count.saturating_sub(BEFORE_CHARS)).collect(),
         after: norm(&text.after).chars().take(AFTER_CHARS).collect(),
         exact: text.exact,
+        nearby: norm(&text.nearby),
     }
 }
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::{CaretText, AFTER_CHARS, BEFORE_CHARS};
+    use super::{CaretText, AFTER_CHARS, BEFORE_CHARS, NEARBY_CHARS, READ_TIMEOUT};
+    use std::time::Instant;
     use windows::core::Interface;
     use windows::Win32::System::Com::{
         CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -126,6 +136,7 @@ mod imp {
     }
 
     unsafe fn read_focused() -> Option<CaretText> {
+        let started = Instant::now();
         let automation: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
         // 碰上卡住的应用,让系统那一侧也早点放弃(外面另有 150 ms 的总限时)。
@@ -157,16 +168,41 @@ mod imp {
                 return None;
             }
         }
-        if let Some(text) = pattern::<IUIAutomationTextPattern>(&element, UIA_TextPatternId)
-            .and_then(|p| around_selection(&p))
-        {
+        let chromium = element
+            .CurrentFrameworkId()
+            .map(|id| id.to_string() == "Chrome")
+            .unwrap_or(false);
+        // Chrome 内核的空输入框:文字范围里给的是标签或占位提示的字,不是框里的。只对它这样判断:
+        // 别的控件可能不填值、只从 TextPattern 给文字。
+        let empty_box = chromium
+            && value
+                .as_ref()
+                .and_then(|v| v.CurrentValue().ok())
+                .is_some_and(|v| v.to_string().is_empty());
+        let text_pattern = pattern::<IUIAutomationTextPattern>(&element, UIA_TextPatternId);
+        let in_box = if empty_box {
+            Some(CaretText {
+                exact: true,
+                ..Default::default()
+            })
+        } else {
+            text_pattern.as_ref().and_then(|p| around_selection(p))
+        };
+        if let Some(mut text) = in_box {
+            // 页面上的文字只是锦上添花:前面已经用掉一半时间的(页面很大、机器很忙)就不读了,
+            // 不能因为它超时,连框里读到的也丢了。
+            if chromium && started.elapsed() < READ_TIMEOUT / 2 {
+                text.nearby = text_pattern
+                    .as_ref()
+                    .and_then(|p| page_before(p))
+                    .unwrap_or_default();
+            }
             return Some(text);
         }
         let all = value?.CurrentValue().ok()?.to_string();
         Some(CaretText {
             before: all,
-            after: String::new(),
-            exact: false,
+            ..Default::default()
         })
     }
 
@@ -178,13 +214,38 @@ mod imp {
             .ok()
     }
 
-    /// 选区(没选中时是光标处的空选区)前后各取一段。
+    /// 输入框前面那一段页面文字(只对 Chrome 内核的应用用):从框的开头往前移,能移到页面上去。
+    unsafe fn page_before(pattern: &IUIAutomationTextPattern) -> Option<String> {
+        let control: IUIAutomationTextRange = pattern.DocumentRange().ok()?;
+        let page = control.Clone().ok()?;
+        // 先收成框开头处的空范围,再把开头往前移。
+        page.MoveEndpointByRange(
+            TextPatternRangeEndpoint_End,
+            &control,
+            TextPatternRangeEndpoint_Start,
+        )
+        .ok()?;
+        page.MoveEndpointByUnit(
+            TextPatternRangeEndpoint_Start,
+            TextUnit_Character,
+            -(NEARBY_CHARS as i32),
+        )
+        .ok()?;
+        Some(page.GetText(-1).ok()?.to_string())
+    }
+
+    /// 选区(没选中时是光标处的空选区)前后各取一段,不出这个控件。
+    ///
+    /// Chrome 内核的应用里,一个输入框的文字范围能接着移到整个页面上:在空的聊天输入框里往前取
+    /// 300 字,取到的是框上面的对话 —— 拿它当光标前的文字,就会给一条新消息的开头补上句号。
+    /// 所以移完要和控件自己的范围(`DocumentRange`)比,出界的收回来。
     unsafe fn around_selection(pattern: &IUIAutomationTextPattern) -> Option<CaretText> {
         let ranges = pattern.GetSelection().ok()?;
         if ranges.Length().ok()? < 1 {
             return None;
         }
         let selection: IUIAutomationTextRange = ranges.GetElement(0).ok()?;
+        let control: IUIAutomationTextRange = pattern.DocumentRange().ok()?;
 
         let before = selection.Clone().ok()?;
         before
@@ -201,6 +262,23 @@ mod imp {
                 -(BEFORE_CHARS as i32),
             )
             .ok()?;
+        let past_start = before
+            .CompareEndpoints(
+                TextPatternRangeEndpoint_Start,
+                &control,
+                TextPatternRangeEndpoint_Start,
+            )
+            .ok()?
+            < 0;
+        if past_start {
+            before
+                .MoveEndpointByRange(
+                    TextPatternRangeEndpoint_Start,
+                    &control,
+                    TextPatternRangeEndpoint_Start,
+                )
+                .ok()?;
+        }
 
         let after = selection.Clone().ok()?;
         after
@@ -217,11 +295,29 @@ mod imp {
                 AFTER_CHARS as i32,
             )
             .ok()?;
+        let past_end = after
+            .CompareEndpoints(
+                TextPatternRangeEndpoint_End,
+                &control,
+                TextPatternRangeEndpoint_End,
+            )
+            .ok()?
+            > 0;
+        if past_end {
+            after
+                .MoveEndpointByRange(
+                    TextPatternRangeEndpoint_End,
+                    &control,
+                    TextPatternRangeEndpoint_End,
+                )
+                .ok()?;
+        }
 
         Some(CaretText {
             before: before.GetText(-1).ok()?.to_string(),
             after: after.GetText(-1).ok()?.to_string(),
             exact: true,
+            nearby: String::new(),
         })
     }
 }
@@ -379,8 +475,7 @@ mod imp {
             let all = attr(focused.0, "AXValue").and_then(|v| as_string(&v))?;
             return Some(CaretText {
                 before: all,
-                after: String::new(),
-                exact: false,
+                ..Default::default()
             });
         };
         let start = selection.location.max(0);
@@ -398,6 +493,7 @@ mod imp {
                 before,
                 after,
                 exact: true,
+                nearby: String::new(),
             });
         }
         // 不支持按范围取字的:拿整个值自己切(下标是 UTF-16 的)。
@@ -410,6 +506,7 @@ mod imp {
             before: String::from_utf16_lossy(&all[clamp(from)..clamp(start)]),
             after: String::from_utf16_lossy(&all[clamp(end)..clamp(end + AFTER_CHARS as isize)]),
             exact: true,
+            nearby: String::new(),
         })
     }
 }
@@ -438,6 +535,7 @@ mod tests {
             before: "旧".repeat(BEFORE_CHARS) + "新",
             after: "头".to_string() + &"尾".repeat(AFTER_CHARS),
             exact: true,
+            nearby: String::new(),
         };
         let tidy = tidy(text);
         assert_eq!(tidy.before.chars().count(), BEFORE_CHARS);
@@ -452,10 +550,12 @@ mod tests {
         let tidy = tidy(CaretText {
             before: "第一段\r第二段\r\n第三段".into(),
             after: "后\r面".into(),
+            nearby: "石枫\r\n接口\u{FFFC}改完了".into(),
             exact: false,
         });
         assert_eq!(tidy.before, "第一段\n第二段\n第三段");
         assert_eq!(tidy.after, "后\n面");
+        assert_eq!(tidy.nearby, "石枫\n接口改完了");
     }
 
     #[test]
@@ -464,6 +564,7 @@ mod tests {
             before: "见\u{FFFC}这个链接".into(),
             after: "\u{FFFC}".into(),
             exact: true,
+            nearby: String::new(),
         });
         assert_eq!(tidy.before, "见这个链接");
         assert_eq!(tidy.after, "");

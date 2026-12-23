@@ -5,6 +5,7 @@ import asyncio
 import base64
 import json
 import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -17,11 +18,14 @@ if str(project_dir) not in sys.path:
 import services.llm_server as llm  # noqa: E402
 from services import segmenter  # noqa: E402
 from services.dictation_context import (  # noqa: E402
+    ASR_NEARBY_CHARS,
     LLM_AFTER_CHARS,
     LLM_BEFORE_CHARS,
+    LLM_TOTAL_CHARS,
     MAX_AFTER_CHARS,
     MAX_BEFORE_CHARS,
     DictationContext,
+    clean_nearby,
 )
 from services.llm_server import (  # noqa: E402
     build_messages,
@@ -74,6 +78,89 @@ class TestParse:
         assert "机密" not in line and "caret" in line and "5" in line
 
 
+class TestNearby:
+    """输入框外面、页面上的文字:聊天窗口里就是上面的对话,夹着时间和按钮名。"""
+
+    PAGE = (
+        "周明\n昨天 15:32\n石枫把接口改完了\n复制\n回复\n\ufffc\n\n李婷\n3:42 PM\n竞态的问题呢？\n"
+        "复制\n回复\n0\n \n星期三 下午3:20\n2026年12月23日\n周明\n12 条新消息\n发送"
+    )
+
+    def test_blank_time_and_repeated_lines_are_dropped(self):
+        # 名字、按钮名重复出现的只留最后一次;只有时间、数字的去掉
+        assert clean_nearby(self.PAGE).split("\n") == [
+            "石枫把接口改完了",
+            "李婷",
+            "竞态的问题呢？",
+            "复制",
+            "回复",
+            "周明",
+            "12 条新消息",
+            "发送",
+        ]
+
+    def test_cleaning_twice_changes_nothing(self):
+        once = clean_nearby(self.PAGE)
+        assert clean_nearby(once) == once
+
+    def test_hostile_lines_do_not_hang_the_cleaner(self):
+        # 页面上的文字什么样都有:这几行会让「整行只有时间」的正则回溯到卡死
+        started = time.perf_counter()
+        for line in ("- " * 750 + "x", "am." * 500 + "x", " a.m." * 300 + "x", "周一" * 750):
+            clean_nearby(line)
+        assert time.perf_counter() - started < 1
+
+    def test_page_text_alone_is_worth_sending(self):
+        ctx = DictationContext.from_message({"nearby": self.PAGE, "source": "caret"})
+        assert ctx is not None and ctx.has_llm_text() and ctx.before == ""
+        assert "石枫" not in ctx.summary() and "nearby" in ctx.summary()
+        # 只有时间和空行的页面等于没有
+        assert DictationContext.from_message({"nearby": "15:32\n\n昨天"}) is None
+
+    def test_text_in_the_box_comes_first_in_the_budget(self):
+        page = "\n".join(f"第{i}条消息说的是别的事情" for i in range(60))
+        ctx = DictationContext.from_message({"nearby": page, "before": "前" * 500})
+        assert len(ctx.llm_before()) == LLM_BEFORE_CHARS
+        assert 0 < len(ctx.llm_nearby()) <= LLM_TOTAL_CHARS - LLM_BEFORE_CHARS
+        alone = DictationContext.from_message({"nearby": page})
+        assert LLM_TOTAL_CHARS // 2 <= len(alone.llm_nearby()) <= LLM_TOTAL_CHARS
+        assert len(alone.asr_nearby()) <= ASR_NEARBY_CHARS
+        # 从一整行开始,留的是离输入框近的末尾
+        assert alone.llm_nearby().startswith("第") and alone.llm_nearby().endswith(
+            "第59条消息说的是别的事情"
+        )
+
+    def test_one_long_paragraph_is_cut_not_dropped(self):
+        ctx = DictationContext.from_message({"nearby": "字" * 1000 + "\n发送"})
+        assert len(ctx.llm_nearby()) == LLM_TOTAL_CHARS and ctx.llm_nearby().endswith("字\n发送")
+
+    def test_llm_service_parses_the_same_text_again(self):
+        ctx = DictationContext.from_message({"nearby": self.PAGE * 20, "before": "前" * 120})
+        again = DictationContext.from_message(ctx.to_llm_options())
+        assert again.llm_text() == ctx.llm_text()
+
+    def test_it_has_its_own_tag_before_the_text_at_the_cursor(self):
+        ctx = DictationContext.from_message(
+            {"nearby": self.PAGE, "before": "好的", "title": "群聊"}
+        )
+        content = build_messages("提示词", "时峰改完了吗", ctx)[1]["content"]
+        assert (
+            content.index("</window_title>")
+            < content.index("<text_on_page>")
+            < content.index("石枫把接口改完了")
+            < content.index("<text_before_cursor>")
+        )
+
+    def test_a_name_on_the_page_is_not_new_but_copying_the_page_is(self):
+        ctx = DictationContext.from_message({"nearby": self.PAGE}).llm_text()
+        original = "时峰改的那个接口我看一下。"
+        assert (
+            reject_reason(original, "石枫改的那个接口我看一下。", False, True, context=ctx) is None
+        )
+        copied = reject_reason("好的。", "石枫把接口改完了，好的。", False, context=ctx)
+        assert copied and "抄" in copied
+
+
 class TestSegmenterUsesPrecedingText:
     class FakeEngine:
         def __init__(self):
@@ -104,6 +191,14 @@ class TestSegmenterUsesPrecedingText:
         # 前面的段都是空的(静音)时,还是用光标前的字
         seg._texts[-1] = ""
         assert seg._context() == "光标前的字"
+
+    def test_page_text_goes_with_every_segment(self):
+        seg = segmenter.SegmentedTranscriber(self.FakeEngine(), hotwords="Tauri")
+        seg.set_preceding("光标前的字", "石枫\n接口改完了")
+        assert seg._context() == "Tauri\n石枫\n接口改完了\n光标前的字"
+        # 后面的段:前文换成上一段,页面上的名字还带着
+        seg._texts.append("上一段说的")
+        assert seg._context() == "Tauri\n石枫\n接口改完了\n上一段说的"
 
 
 class TestBuildMessages:
@@ -292,6 +387,7 @@ class TestSttServerForwardsContext:
                         "type": "context",
                         "before": "这个游戏最近延迟特别高。",
                         "title": "开黑群",
+                        "nearby": "李婷\n15:32\n今晚谁上线",
                         "source": "history",
                     }
                 )
@@ -301,7 +397,8 @@ class TestSttServerForwardsContext:
             ws.send_text(json.dumps({"type": "end"}))
             while json.loads(ws.receive_text())["type"] != "result":
                 pass
-        assert seen["stt"] == "石枫\n这个游戏最近延迟特别高。"
+        assert seen["stt"] == "石枫\n李婷\n今晚谁上线\n这个游戏最近延迟特别高。"
+        assert seen["llm"].llm_nearby() == "李婷\n今晚谁上线"
         assert seen["llm"].before == "这个游戏最近延迟特别高。"
         assert seen["llm"].title == "开黑群"
 
