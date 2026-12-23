@@ -6,6 +6,8 @@
 //!
 //! - 前台应用名和窗口标题;
 //! - 光标前后已经写着的文字(caret.rs 读的,`source` 是 `caret`);
+//! - 输入框外面、页面上在它前面的文字(`nearby`,只有 Windows 上 Chrome 内核的应用有):聊天窗口里
+//!   就是上面的对话。和光标前的文字分开发,也不用来补标点;
 //! - 读不到时(微信这类自己画界面的应用、读文字关着、「不读的应用」名单里的),退回本应用
 //!   最近输进**同一个窗口**(应用名 + 标题相同)的几句,当作「光标前的文字」(`history`)。
 //!
@@ -44,6 +46,10 @@ pub struct DictationContext {
     /// 光标后的文字,开头就是光标处(读光标前后的文字那一步才会有)。
     #[serde(skip_serializing_if = "String::is_empty")]
     pub after: String,
+    /// 输入框外面、页面上在它前面的文字,原样发(夹着按钮名、时间),服务端清理。2.13.0 及更早的
+    /// 服务端不认这一项,忽略。
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub nearby: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub app: String,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -55,7 +61,10 @@ pub struct DictationContext {
 impl DictationContext {
     /// 服务端用得上的一样都没有(只有应用名不算:服务端拿它只记日志)。
     pub fn is_empty(&self) -> bool {
-        self.before.is_empty() && self.after.is_empty() && self.title.is_empty()
+        self.before.is_empty()
+            && self.after.is_empty()
+            && self.nearby.is_empty()
+            && self.title.is_empty()
     }
 
     pub fn to_message(&self) -> String {
@@ -217,8 +226,13 @@ pub fn begin_capture() {
 /// 什么都没有时 None。
 ///
 /// 读到了光标文字但前后都是空的(刚发完消息、输入框空着),前文仍用最近输进这个窗口的几句:
-/// 聊天的上一条和这一条往往说的是同一件事。
-pub fn capture(window: Foreground, caret: Option<CaretText>) -> Option<DictationContext> {
+/// 聊天的上一条和这一条往往说的是同一件事。页面上的文字不管框空不空都带上。
+pub fn capture(window: Foreground, mut caret: Option<CaretText>) -> Option<DictationContext> {
+    // 先拿走:留给补标点的那一份只该有框里的字。
+    let nearby = caret
+        .as_mut()
+        .map(|c| std::mem::take(&mut c.nearby))
+        .unwrap_or_default();
     if let (Some(caret), Ok(mut last)) = (&caret, LAST_CARET.lock()) {
         *last = Some((window.clone(), caret.clone()));
     }
@@ -237,6 +251,7 @@ pub fn capture(window: Foreground, caret: Option<CaretText>) -> Option<Dictation
     let ctx = DictationContext {
         before,
         after,
+        nearby: nearby.trim().to_string(),
         title: head_chars(window.title.trim(), TITLE_MAX_CHARS),
         app: window.app,
         source,
@@ -588,7 +603,32 @@ mod tests {
             before: before.into(),
             after: after.into(),
             exact: true,
+            nearby: String::new(),
         }
+    }
+
+    /// 页面上的文字:发给服务端,但不当光标前的文字 —— 空输入框里的第一句不能以句号开头。
+    #[test]
+    fn page_text_is_sent_but_never_used_for_punctuation() {
+        let _guard = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let w = win("chrome.exe", "群聊");
+        forget_outputs();
+        begin_capture();
+        let page = CaretText {
+            exact: true,
+            nearby: "周明\n石枫把接口改完了\n".into(),
+            ..Default::default()
+        };
+        let ctx = capture(w.clone(), Some(page.clone())).unwrap();
+        assert_eq!((ctx.before.as_str(), ctx.nearby.as_str()), ("", "周明\n石枫把接口改完了"));
+        assert!(ctx.to_message().contains("石枫"));
+        assert_eq!(separator_for(&w, "我下午看一下").0, "");
+        // 框里有字时两样都发,补标点只看框里的
+        let ctx = capture(w.clone(), Some(CaretText { before: "好的".into(), ..page })).unwrap();
+        assert_eq!((ctx.before.as_str(), ctx.source), ("好的", "caret"));
+        assert!(ctx.nearby.contains("石枫"));
+        assert_eq!(separator_for(&w, "我下午看一下").0, "。");
+        forget_outputs();
     }
 
     #[test]

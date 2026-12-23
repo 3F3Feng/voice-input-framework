@@ -570,6 +570,8 @@ def context_turn(context: DictationContext) -> str:
     parts = []
     if context.title:
         parts.append(f"<window_title>{context.title}</window_title>")
+    if nearby := context.llm_nearby():
+        parts.append(f"<text_on_page>\n{nearby}\n</text_on_page>")
     if before := context.llm_before():
         parts.append(f"<text_before_cursor>\n{before}\n</text_before_cursor>")
     if after := context.llm_after():
