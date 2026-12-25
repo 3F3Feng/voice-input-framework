@@ -50,6 +50,41 @@ pub struct CaretText {
     /// 输入框外面、页面上在它前面的文字(只有 Windows 上 Chrome 内核的应用有)。它不在光标前,
     /// 不能拿来补标点,只发给识别服务当参考。
     pub nearby: String,
+    /// Windows 自己的编辑框(记事本这类):读到的一定就是框里的字,读到是空的就真是空的。
+    /// 别的应用不一定,见 [`pasted`]。
+    pub native_edit: bool,
+}
+
+/// 粘贴前后各读了一次,看字进去没有。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pasted {
+    /// 框里的字变了。
+    Yes,
+    /// 一个字都没变。
+    No,
+    /// 没变,但这个框不一定反映内容,不能下结论。
+    CantTell,
+}
+
+/// `reflects`:这个应用里以前粘贴之后读到的字变过。
+///
+/// 有的应用贴进去了,读到的框也不变:VS Code 的编辑器、Google 文档把字画在别处,焦点里的输入框
+/// 一直是空的。对它们说「没贴进去」,用户就会再贴一遍。所以 Windows 自己的编辑框直接信;别的
+/// 要框里本来就有字、又见过它变,才信。
+pub fn pasted(before: &CaretText, after: &CaretText, reflects: bool) -> Pasted {
+    if before.before != after.before || before.after != after.after {
+        return Pasted::Yes;
+    }
+    let has_text = before
+        .before
+        .chars()
+        .chain(before.after.chars())
+        .any(char::is_alphanumeric);
+    if (before.native_edit && after.native_edit) || (reflects && has_text) {
+        Pasted::No
+    } else {
+        Pasted::CantTell
+    }
 }
 
 /// 还没回来的读取线程数。碰上卡死的应用时线程会挂一阵(系统自己的超时才放它回来),
@@ -103,6 +138,7 @@ fn tidy(text: CaretText) -> CaretText {
         after: norm(&text.after).chars().take(AFTER_CHARS).collect(),
         exact: text.exact,
         nearby: norm(&text.nearby),
+        native_edit: text.native_edit,
     }
 }
 
@@ -172,6 +208,14 @@ mod imp {
             .CurrentFrameworkId()
             .map(|id| id.to_string() == "Chrome")
             .unwrap_or(false);
+        // 新旧记事本、写字板、对话框里的输入框:`RichEditD2DPT`、`RICHEDIT50W`、`Edit`。
+        let native_edit = element
+            .CurrentClassName()
+            .map(|class| {
+                let class = class.to_string().to_lowercase();
+                class == "edit" || class.starts_with("richedit")
+            })
+            .unwrap_or(false);
         // Chrome 内核的空输入框:文字范围里给的是标签或占位提示的字,不是框里的。只对它这样判断:
         // 别的控件可能不填值、只从 TextPattern 给文字。
         let empty_box = chromium
@@ -189,6 +233,7 @@ mod imp {
             text_pattern.as_ref().and_then(|p| around_selection(p))
         };
         if let Some(mut text) = in_box {
+            text.native_edit = native_edit;
             // 页面上的文字只是锦上添花:前面已经用掉一半时间的(页面很大、机器很忙)就不读了,
             // 不能因为它超时,连框里读到的也丢了。
             if chromium && started.elapsed() < READ_TIMEOUT / 2 {
@@ -202,6 +247,7 @@ mod imp {
         let all = value?.CurrentValue().ok()?.to_string();
         Some(CaretText {
             before: all,
+            native_edit,
             ..Default::default()
         })
     }
@@ -317,7 +363,7 @@ mod imp {
             before: before.GetText(-1).ok()?.to_string(),
             after: after.GetText(-1).ok()?.to_string(),
             exact: true,
-            nearby: String::new(),
+            ..Default::default()
         })
     }
 }
@@ -493,7 +539,7 @@ mod imp {
                 before,
                 after,
                 exact: true,
-                nearby: String::new(),
+                ..Default::default()
             });
         }
         // 不支持按范围取字的:拿整个值自己切(下标是 UTF-16 的)。
@@ -506,7 +552,7 @@ mod imp {
             before: String::from_utf16_lossy(&all[clamp(from)..clamp(start)]),
             after: String::from_utf16_lossy(&all[clamp(end)..clamp(end + AFTER_CHARS as isize)]),
             exact: true,
-            nearby: String::new(),
+            ..Default::default()
         })
     }
 }
@@ -535,7 +581,7 @@ mod tests {
             before: "旧".repeat(BEFORE_CHARS) + "新",
             after: "头".to_string() + &"尾".repeat(AFTER_CHARS),
             exact: true,
-            nearby: String::new(),
+            ..Default::default()
         };
         let tidy = tidy(text);
         assert_eq!(tidy.before.chars().count(), BEFORE_CHARS);
@@ -551,11 +597,43 @@ mod tests {
             before: "第一段\r第二段\r\n第三段".into(),
             after: "后\r面".into(),
             nearby: "石枫\r\n接口\u{FFFC}改完了".into(),
-            exact: false,
+            ..Default::default()
         });
         assert_eq!(tidy.before, "第一段\n第二段\n第三段");
         assert_eq!(tidy.after, "后\n面");
         assert_eq!(tidy.nearby, "石枫\n接口改完了");
+    }
+
+    fn text(before: &str, native_edit: bool) -> CaretText {
+        CaretText {
+            before: before.into(),
+            exact: true,
+            native_edit,
+            ..Default::default()
+        }
+    }
+
+    /// 2.10.0-beta.3 上记事本的第一句:框是空的,粘贴之后还是空的。
+    #[test]
+    fn an_empty_native_box_that_stays_empty_got_nothing() {
+        assert_eq!(pasted(&text("", true), &text("", true), false), Pasted::No);
+        assert_eq!(pasted(&text("上一句", true), &text("上一句", true), false), Pasted::No);
+        assert_eq!(pasted(&text("", true), &text("这一句", true), false), Pasted::Yes);
+    }
+
+    /// 贴进去了、读到的框却不变的应用(VS Code 的编辑器):说错了用户会再贴一遍,宁可不说。
+    #[test]
+    fn other_boxes_are_trusted_only_after_they_were_seen_changing() {
+        let empty = text("", false);
+        assert_eq!(pasted(&empty, &empty, false), Pasted::CantTell);
+        assert_eq!(pasted(&empty, &empty, true), Pasted::CantTell);
+        // 只有占位符、标点的也不算有字
+        let blank = text("\u{200B} 。", false);
+        assert_eq!(pasted(&blank, &blank, true), Pasted::CantTell);
+        let written = text("上一句", false);
+        assert_eq!(pasted(&written, &written, false), Pasted::CantTell);
+        assert_eq!(pasted(&written, &written, true), Pasted::No);
+        assert_eq!(pasted(&written, &text("上一句。这一句", false), false), Pasted::Yes);
     }
 
     #[test]
@@ -564,7 +642,7 @@ mod tests {
             before: "见\u{FFFC}这个链接".into(),
             after: "\u{FFFC}".into(),
             exact: true,
-            nearby: String::new(),
+            ..Default::default()
         });
         assert_eq!(tidy.before, "见这个链接");
         assert_eq!(tidy.after, "");
