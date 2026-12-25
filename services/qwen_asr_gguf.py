@@ -26,7 +26,7 @@ import re
 import wave
 from typing import Any
 
-from services import vad
+from services import alternatives, vad
 from shared.i18n import bi
 
 logger = logging.getLogger("stt-server")
@@ -165,8 +165,71 @@ def _make_handler(mmproj_path: str, use_gpu: bool):
     return handler
 
 
+class CandidateRecorder:
+    """记下模型每写一个 token 时的前几名,给词语备选用(services/alternatives.py)。
+
+    当 `logits_processor` 传进去:采样之前调它一次,它只看不改,写出来的字和不传时一样。
+    不用 llama-cpp-python 自己的 `logprobs`:那个要求 `logits_all=True`,每个位置(连音频的)都留一份
+    整张词表的分数,1.7B 上多占 5 GB 内存,一句话从 0.09 秒变成 1.5 秒(2026-12,RTX 4090)。
+    也不用传进来的那份分数:它是隔着别的字段的视图,扫一遍要 1.5 毫秒;直接读 llama.cpp 的那份
+    连续的,每个 token 不到 0.1 毫秒。
+    """
+
+    #: 分数比第一名低这么多的不记(概率约为第一名的万分之一)。
+    WINDOW = 9.5
+    KEEP = 8
+
+    def __init__(self, llm):
+        self._llm = llm
+        #: 每一步:[(token id, 分数), …],从高到低。第一个就是写出来的那个(温度为 0)。
+        self.steps: list[list[tuple[int, float]]] = []
+        self._broken = False
+
+    def __call__(self, _input_ids, scores):
+        if not self._broken:
+            try:
+                self._record()
+            except Exception as e:  # noqa: BLE001 - 备选是锦上添花,不能让它弄坏识别
+                self._broken = True
+                self.steps = []
+                logger.warning(f"Recording ASR candidates failed: {e}")
+        return scores
+
+    def _record(self) -> None:
+        import llama_cpp
+        import numpy as np
+
+        logits = np.ctypeslib.as_array(
+            llama_cpp.llama_get_logits_ith(self._llm.ctx, -1), shape=(self._llm.n_vocab(),)
+        )
+        near = np.flatnonzero(logits > float(logits.max()) - self.WINDOW)
+        near = near[np.argsort(-logits[near], kind="stable")][: self.KEEP]
+        self.steps.append([(int(i), float(logits[i])) for i in near])
+
+    def hearing(self, text: str) -> alternatives.Hearing | None:
+        """这一段的把握。`text` 是从模型输出里拆出来的正文;没记到东西时为 None。"""
+        if not self.steps:
+            return None
+        pieces, rivals = [], []
+        for step in self.steps:
+            pieces.append(self._llm.detokenize([step[0][0]]))
+            ps = alternatives.probabilities([score for _, score in step])
+            rivals.append(
+                [
+                    (self._llm.detokenize([token]).decode("utf-8", "ignore"), p)
+                    for (token, _), p in zip(step[1:], ps[1:])
+                    if p >= alternatives.OPTION_MIN_P
+                ]
+            )
+        return alternatives.hearing(text, pieces, rivals)
+
+
 class QwenASRGguf:
     """加载好的 Qwen3-ASR(GGUF)。加载和推理都必须在同一个线程上调。"""
+
+    #: 最近一次 `transcribe` 写出来的字有多少把握(词语备选用);关掉了、没记到时为 None。
+    #: 放在这里而不放进返回值:别的引擎都只回 (文本, 语言)。在模型线程上紧跟着 `transcribe` 读。
+    last_hearing: alternatives.Hearing | None = None
 
     def __init__(self, repo: str, model_file: str, mmproj_file: str):
         from shared import llama_runtime, llm_backend
@@ -243,6 +306,7 @@ class QwenASRGguf:
         语言,第二项为 None。`context` 是个人词库的热词,当系统提示传进去。
         """
         texts: list[str] = []
+        hearings: list[alternatives.Hearing | None] = []
         spoken: str | None = None
         pieces = split_long(audio, sample_rate)
         for piece in pieces:
@@ -252,11 +316,15 @@ class QwenASRGguf:
                 heard = vad.speech_probability(piece, vad.SPEECH_IMPOSSIBLE)
                 if heard is not None and heard < vad.SPEECH_IMPOSSIBLE:
                     continue
+            self.last_hearing = None
             text, lang = self._transcribe_piece(piece, sample_rate, language, context)
             if text:
                 texts.append(text)
+                hearings.append(self.last_hearing)
             spoken = spoken or lang
-        return "".join(texts) if len(texts) < 2 else _join(texts), spoken
+        full = "".join(texts) if len(texts) < 2 else _join(texts)
+        self.last_hearing = alternatives.combine(hearings, full) if any(hearings) else None
+        return full, spoken
 
     def _transcribe_piece(self, audio, sample_rate, language, context) -> tuple[str, str | None]:
         if self._llm is None or self._handler is None:
@@ -272,6 +340,7 @@ class QwenASRGguf:
         )
         self._handler.pending = {_AUDIO_URL: to_wav_bytes(audio, sample_rate)}
         self._handler.prefill = f"language {language}<asr_text>" if language else ""
+        recorder = CandidateRecorder(self._llm) if alternatives.enabled() else None
         try:
             # llama.cpp 的多模态库每处理一段音频都往 stderr 打十来行调试信息(分词、编码
             # 耗时……),不受 verbose=False 管。每说一句话日志里多十几行,真正的报错反而
@@ -283,11 +352,14 @@ class QwenASRGguf:
                     # 听写要的是确定的结果;重复惩罚会把真说了两遍的话改掉,关掉。
                     temperature=0.0,
                     repeat_penalty=1.0,
+                    logits_processor=[recorder] if recorder else None,
                 )
         finally:
             self._handler.pending = {}
         raw = out["choices"][0]["message"].get("content") or ""
-        return parse_output(raw)
+        text, spoken = parse_output(raw)
+        self.last_hearing = recorder.hearing(text) if recorder else None
+        return text, spoken
 
 
 def _quiet():

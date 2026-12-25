@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use tauri::{Manager, State};
 
+use crate::alternatives::{self, Alternative};
 use crate::tr;
 
 /// 最多保留多少条。一条几百字节,500 条也就一两百 KB,每次整份重写不成问题;
@@ -43,6 +44,9 @@ pub struct HistoryEntry {
     /// 当时用的 STT 模型,拿得到才有。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// 没把握的词和别的写法(见 `alternatives.rs`),位置是对 `text` 的,改文字时跟着挪。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub alternatives: Vec<Alternative>,
     /// 「保存识别历史」关着时加进来的:只活在内存里,写文件时跳过。
     #[serde(skip)]
     pub transient: bool,
@@ -74,6 +78,15 @@ pub fn normalize_original(text: &str, original: Option<&str>) -> Option<String> 
     } else {
         Some(o.to_string())
     }
+}
+
+/// 把一条的文字换成改过的。改之前那份放进 `original`(没有的话),「原文」切换照样看得到;
+/// 改回了和原文一样,就又是「没改过」。
+pub fn set_text(entry: &mut HistoryEntry, text: String, alternatives: Vec<Alternative>) {
+    let before = std::mem::replace(&mut entry.text, text);
+    let original = entry.original.take().unwrap_or(before);
+    entry.original = normalize_original(&entry.text, Some(&original));
+    entry.alternatives = alternatives;
 }
 
 /// 新 id:用当前毫秒,但保证比已有的最大 id 大——同一毫秒连着加两条(或者系统时钟
@@ -258,6 +271,7 @@ pub async fn history_add(
     state: State<'_, crate::AppState>,
     text: String,
     original: Option<String>,
+    alternatives: Option<Vec<Alternative>>,
 ) -> Result<Option<HistoryEntry>, String> {
     if text.trim().is_empty() {
         return Ok(None);
@@ -276,6 +290,8 @@ pub async fn history_add(
             id: next_id(entries, now),
             ts: now,
             original: normalize_original(&text, original.as_deref()),
+            // 前端递回来的,和这句话再对一遍:对不上的宁可不标。
+            alternatives: alternatives::fitting(alternatives.unwrap_or_default(), &text),
             text,
             model,
             transient: !persist,
@@ -304,7 +320,7 @@ pub async fn history_delete(app: tauri::AppHandle, id: i64) -> Result<(), String
 /// 把一条的文字换成用户改过的版本(F16 后续)。
 ///
 /// 结果框可以改错字再复制 / 输入,可历史里记的一直是改之前的识别结果 —— 回头从历史里
-/// 再拿,错字又回来了。改之前那份放进 `original`(没有的话),「原文」切换照样看得到。
+/// 再拿,错字又回来了。没把握的词里没碰到的那几处还留着,位置跟着挪。
 #[tauri::command]
 pub async fn history_update_text(
     app: tauri::AppHandle,
@@ -323,14 +339,41 @@ pub async fn history_update_text(
         if entry.text == text {
             return Ok(());
         }
-        if entry.original.is_none() {
-            entry.original = Some(std::mem::take(&mut entry.text));
-        }
-        entry.text = text;
+        let kept = alternatives::carry(&entry.alternatives, &entry.text, &text);
+        set_text(entry, text, kept);
         if persist && !entry.transient {
             write_to_disk(path, entries)?;
         }
         Ok(())
+    })
+}
+
+/// 把一条里 `start` 处那个没把握的词换成 `option`,存盘。返回换好的条目;
+/// 条目已经删了、或者那里没有这个备选(列表是旧的)时返回 `None`,什么都不改。
+#[tauri::command]
+pub async fn history_choose_alternative(
+    app: tauri::AppHandle,
+    state: State<'_, crate::AppState>,
+    id: i64,
+    start: usize,
+    option: String,
+) -> Result<Option<HistoryEntry>, String> {
+    let persist = save_enabled(&state);
+    with_store(&app, |path, entries| {
+        let Some(entry) = entries.iter_mut().find(|e| e.id == id) else {
+            return Ok(None);
+        };
+        let Some((text, rest)) =
+            alternatives::choose(&entry.text, &entry.alternatives, start, &option)
+        else {
+            return Ok(None);
+        };
+        set_text(entry, text, rest);
+        let changed = entry.clone();
+        if persist && !changed.transient {
+            write_to_disk(path, entries)?;
+        }
+        Ok(Some(changed))
     })
 }
 
@@ -365,7 +408,18 @@ mod tests {
             text: text.into(),
             original: None,
             model: None,
+            alternatives: Vec::new(),
             transient: false,
+        }
+    }
+
+    fn doubt(start: usize, end: usize, text: &str, option: &str) -> Alternative {
+        Alternative {
+            start,
+            end,
+            text: text.into(),
+            options: vec![option.into()],
+            source: "asr".into(),
         }
     }
 
@@ -458,7 +512,53 @@ mod tests {
         let json = serialize(&[entry(1, "a")]).unwrap();
         assert!(!json.contains("original"));
         assert!(!json.contains("model"));
+        assert!(!json.contains("alternatives"));
         assert!(!json.contains("transient"));
+    }
+
+    #[test]
+    fn alternatives_round_trip_through_json() {
+        let mut e = entry(7, "找😀王瑞");
+        e.alternatives = vec![doubt(2, 4, "王瑞", "王睿")];
+        let json = serialize(&[e.clone()]).unwrap();
+        assert_eq!(parse(&json).unwrap(), vec![e]);
+    }
+
+    /// 以前存的文件没有备选这一项,照样读得出来。
+    #[test]
+    fn files_written_before_alternatives_still_load() {
+        let old = r#"{"version":1,"entries":[{"id":1,"ts":1,"text":"你好。","original":"你好"}]}"#;
+        let mut e = entry(1, "你好。");
+        e.original = Some("你好".into());
+        assert_eq!(parse(old).unwrap(), vec![e]);
+    }
+
+    /// 换掉一个词:改之前的留作原文,再换回来就又是没改过的样子。
+    #[test]
+    fn choosing_an_alternative_keeps_what_it_was() {
+        let mut e = entry(1, "找王瑞");
+        e.alternatives = vec![doubt(1, 3, "王瑞", "王睿")];
+
+        let (text, rest) = alternatives::choose(&e.text, &e.alternatives, 1, "王睿").unwrap();
+        set_text(&mut e, text, rest);
+        assert_eq!(e.text, "找王睿");
+        assert_eq!(e.original.as_deref(), Some("找王瑞"));
+        assert_eq!(e.alternatives, vec![doubt(1, 3, "王睿", "王瑞")]);
+
+        let (text, rest) = alternatives::choose(&e.text, &e.alternatives, 1, "王瑞").unwrap();
+        set_text(&mut e, text, rest);
+        assert_eq!(e.text, "找王瑞");
+        assert_eq!(e.original, None);
+        assert_eq!(e.alternatives, vec![doubt(1, 3, "王瑞", "王睿")]);
+    }
+
+    /// 本来就有原文(整理过)的,换词不能把它盖掉。
+    #[test]
+    fn editing_never_overwrites_the_original() {
+        let mut e = entry(1, "找王瑞。");
+        e.original = Some("嗯找王瑞".into());
+        set_text(&mut e, "找王睿。".into(), Vec::new());
+        assert_eq!(e.original.as_deref(), Some("嗯找王瑞"));
     }
 
     /// 关掉「保存识别历史」时加的条目,之后哪怕因为删别的条目而重写文件,也不会被写进去。

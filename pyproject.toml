@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "voice-input-framework"
-version = "2.14.0"
+version = "2.15.0"
 description = "Voice Input Framework - 跨平台语音识别与 LLM 后处理"
 readme = "README.md"
 license = {text = "MIT"}
@@ -36,6 +36,9 @@ dependencies = [
     "noisereduce>=3.0.0",
     "rich>=13.7.0",
     "click>=8.1.0",
+    # 词语备选里的同音词(services/homophones.py)。纯 Python,不到 1 MB,没有别的依赖;
+    # 没装时只是少一种备选。
+    "pypinyin>=0.53.0",
     # STT 两个引擎都要 transformers;torch 由下面的硬件 extra 指定来源
     # Whisper 系的识别模型用(非 Apple 平台)。下限是 2.7.0 时为原生 Qwen3-ASR 提上来的;
     # 那个引擎后来换成了 llama.cpp 上的量化版,下限留着不动,免得来回折腾已有的环境。

@@ -1,3 +1,4 @@
+mod alternatives;
 #[cfg(target_os = "linux")]
 mod atspi;
 mod audio;
@@ -2484,6 +2485,7 @@ pub fn run() {
             history::history_add,
             history::history_delete,
             history::history_update_text,
+            history::history_choose_alternative,
             history::history_clear,
         ])
         .build(tauri::generate_context!())

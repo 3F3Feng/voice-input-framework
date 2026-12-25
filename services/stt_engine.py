@@ -16,13 +16,14 @@ from pathlib import Path
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 project_dir = Path(__file__).parent.parent
 if str(project_dir) not in sys.path:
     sys.path.insert(0, str(project_dir))
 
 from services import vad, vocabulary
+from services.alternatives import Hearing
 from services.vad import SPEECH_CERTAIN, SPEECH_IMPOSSIBLE, SPEECH_LIKELY
 from shared.constants import AUDIO_SAMPLE_RATE
 from shared.i18n import bi, en_of, exc_bilingual
@@ -41,6 +42,9 @@ class TranscriptionResult(BaseModel):
     is_final: bool = True
     stt_latency_ms: float = 0.0
     model: str = ""
+    #: 写这些字时模型有多少把握(词语备选用,见 services/alternatives.py);引擎给不出时为 None。
+    #: 只在服务里传,不出现在接口的返回里。
+    hearing: Hearing | None = Field(default=None, exclude=True, repr=False)
 
 
 class TranscriptionRequest(BaseModel):
@@ -688,6 +692,7 @@ class STTEngine:
             # 执行转写。语言按当前引擎换成它认的写法(见 resolve_language)。
             lang = resolve_language(language, model_type, _whisper_supports_yue(self._model_info))
 
+            hearings: dict[str, Hearing] = {}
             if model_type == "whisper_cpp":
                 # whisper.cpp 是外部进程,自己就在线程池里跑,不占事件循环。
                 audio_bytes = (audio_array * 32768).astype(np.int16).tobytes()
@@ -699,7 +704,7 @@ class STTEngine:
                 text, detected_lang = result.text, result.language
             else:
                 text, detected_lang = await self._listen(
-                    model, model_type, audio_array, sample_rate, lang, context, heard
+                    model, model_type, audio_array, sample_rate, lang, context, heard, hearings
                 )
                 detected_lang = detected_lang or lang or language
             text = text.strip()
@@ -719,6 +724,7 @@ class STTEngine:
                 is_final=True,
                 stt_latency_ms=latency,
                 model=self.current_model_name,
+                hearing=hearings.get(text),
             )
         except Exception as e:
             self.failed_requests += 1
@@ -734,8 +740,12 @@ class STTEngine:
         lang: str | None,
         context: str | None,
         heard: float | None,
+        hearings: dict[str, Hearing] | None = None,
     ) -> tuple[str, str | None]:
         """识别一次,必要时核实「真的有人说话吗」。返回 (文本, 识别出的语言)。
+
+        `hearings`:每一遍的文本 → 写它时的把握,记在这里。可能听好几遍,最后用哪一遍由下面定,
+        调用方拿最后的文本去取(两遍写得一字不差时,用哪一遍的都一样)。
 
         同步的引擎放到模型线程上跑(MLX 必须和加载同一线程)。核实用的是同一个办法:不替模型填
         语言再听一遍,没人说话它会报 `language None`,文本是空的。平常说话(`heard` 够高、结果
@@ -743,17 +753,16 @@ class STTEngine:
         """
         loop = asyncio.get_running_loop()
 
+        def infer(language: str | None, ctx: str | None) -> tuple[str, str | None]:
+            result = _infer_sync(model, model_type, audio, sample_rate, language, ctx)
+            # 趁还在模型线程上读:下一次推理(可能是别的连接的)就把它盖掉了。
+            hearing = getattr(model, "last_hearing", None)
+            if hearings is not None and isinstance(hearing, Hearing):
+                hearings[result[0].strip()] = hearing
+            return result
+
         async def run(language: str | None, ctx: str | None) -> tuple[str, str | None]:
-            return await loop.run_in_executor(
-                self._model_thread,
-                _infer_sync,
-                model,
-                model_type,
-                audio,
-                sample_rate,
-                language,
-                ctx,
-            )
+            return await loop.run_in_executor(self._model_thread, infer, language, ctx)
 
         if lang is None or model_type not in _REPORTS_NO_SPEECH:
             return await run(lang, context)
