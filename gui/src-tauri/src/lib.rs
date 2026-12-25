@@ -2,6 +2,7 @@
 mod atspi;
 mod audio;
 mod caret;
+mod clipboard_busy;
 mod config;
 mod context;
 mod crash;
@@ -1594,19 +1595,26 @@ async fn deliver_text(
     text: &str,
     window: Option<&context::Foreground>,
 ) -> Result<(), String> {
+    use std::time::{Duration, Instant};
     use tauri_plugin_clipboard_manager::ClipboardExt;
     /// 模拟的按键多久之后算落定:这之后按下的才是用户按的。
-    const KEYS_SETTLE: std::time::Duration = std::time::Duration::from_millis(30);
+    const KEYS_SETTLE: Duration = Duration::from_millis(30);
+    /// 粘贴前看一眼输入框最多等多久。看不到就不核对,不能为它拖慢每一句。
+    const LOOK_BEFORE: Duration = Duration::from_millis(100);
 
     if text.is_empty() {
         return Ok(());
     }
     context::begin_output();
-    let method = app
+    // `excluded`:「读光标前后的文字」开着时是「不读文字的应用」名单,关着是 None。
+    let (method, excluded) = app
         .state::<AppState>()
         .config
         .lock()
-        .map(|c| c.ui.input_method)
+        .map(|c| {
+            let excluded = c.ui.context_read_caret.then(|| c.ui.context_excluded_apps.clone());
+            (c.ui.input_method, excluded)
+        })
         .unwrap_or_default();
     if method == config::InputMethod::Type {
         let typed = text.to_string();
@@ -1617,6 +1625,8 @@ async fn deliver_text(
         }
         return result;
     }
+    // 别的程序正开着剪贴板时读不了也写不了。等不到也往下走:写不进去下面会报错。
+    wait_for_clipboard().await;
     if method == config::InputMethod::Copy {
         return app
             .clipboard()
@@ -1625,27 +1635,165 @@ async fn deliver_text(
     }
 
     let previous = app.clipboard().read_text().ok();
-    app.clipboard()
-        .write_text(text.to_string())
-        .map_err(|e| tr!("写剪贴板失败: {}", "Couldn't write to the clipboard: {}", e))?;
-    // 剪贴板变更在有的平台上是异步生效的,紧接着粘贴可能贴出旧内容。
-    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-    // 必须在主线程上模拟按键,见 `on_main_thread`。
-    let pasted = on_main_thread(app, input::press_paste).await;
+    app.clipboard().write_text(text.to_string()).map_err(|e| {
+        notify(app, t("没输进去,剪贴板用不了", "Clipboard unavailable"));
+        tr!("写剪贴板失败: {}", "Couldn't write to the clipboard: {}", e)
+    })?;
+    // 剪贴板变更在有的平台上是异步生效的,紧接着粘贴可能贴出旧内容。这段时间里顺便看一眼
+    // 输入框,粘贴之后拿来核对字进去没有(先只有 Windows)。
+    let look_at = window.zip(excluded).filter(|(w, excluded)| {
+        cfg!(target_os = "windows") && !context::is_excluded(&w.app, excluded)
+    });
+    let (_, before) = tokio::join!(tokio::time::sleep(Duration::from_millis(60)), async {
+        let (_, excluded) = look_at.as_ref()?;
+        tokio::time::timeout(LOOK_BEFORE, read_box(excluded)).await.ok()?
+    });
+
+    // 剪贴板被别的程序占着时按 Ctrl+V,目标应用什么都贴不出来,也不报错(见 clipboard_busy.rs)。
+    // 「看」和「按」挨着做,中间不留空档。
+    let started = Instant::now();
+    let mut held_by = None;
+    let pasted = loop {
+        // 必须在主线程上模拟按键,见 `on_main_thread`。
+        let pressed = on_main_thread(app, || match clipboard_busy::holder() {
+            Some(holder) => Ok(Some(holder)),
+            None => input::press_paste().map(|()| None),
+        })
+        .await;
+        match pressed {
+            Ok(None) => break Ok(()),
+            Ok(Some(holder)) => {
+                // 说得出名字的优先:同一次占用里,有时问得出是谁,有时问不出。
+                if held_by.as_ref().is_none_or(String::is_empty) {
+                    held_by = Some(holder);
+                }
+                if started.elapsed() >= clipboard_busy::WAIT_LIMIT {
+                    log_warn!(
+                        "[output] 剪贴板一直被别的程序占着({}),等了 {} ms,没有粘贴",
+                        holder_name(held_by.as_deref()),
+                        started.elapsed().as_millis()
+                    );
+                    return Err(not_pasted(app));
+                }
+                tokio::time::sleep(clipboard_busy::POLL).await;
+            }
+            Err(e) => break Err(e),
+        }
+    };
+    if let Some(holder) = &held_by {
+        log_info!(
+            "[output] 粘贴前剪贴板被别的程序占着({}),等了 {} ms",
+            holder_name(Some(holder)),
+            started.elapsed().as_millis()
+        );
+    }
     // 不等下面那几百毫秒:用户可能紧接着就按回车发出去了。
     tokio::time::sleep(KEYS_SETTLE).await;
     if let (Ok(()), Some(window)) = (&pasted, window) {
         context::finish_output(window, text);
     }
-    // 等目标应用把剪贴板读走再还原;还原前确认剪贴板里还是我们写的那段 ——
-    // 这几百毫秒里用户自己复制了别的东西,就别把它覆盖掉。
-    tokio::time::sleep(std::time::Duration::from_millis(500) - KEYS_SETTLE).await;
+    // 等目标应用把剪贴板读走再还原。
+    tokio::time::sleep(Duration::from_millis(500) - KEYS_SETTLE).await;
+    if let (Ok(()), Some((window, excluded)), Some(before)) = (&pasted, &look_at, &before) {
+        if nothing_went_in(app, window, before, excluded).await {
+            // 剪贴板先不还原,这句留在里面给用户自己贴。不替他再按一次 Ctrl+V:万一只是应用
+            // 反应慢,一句话就贴了两遍。
+            context::begin_output();
+            return Err(not_pasted(app));
+        }
+    }
+    // 还原前确认剪贴板里还是我们写的那段 —— 这几百毫秒里用户自己复制了别的东西,就别把它覆盖掉。
     if let Some(prev) = previous {
         if app.clipboard().read_text().ok().as_deref() == Some(text) {
             let _ = app.clipboard().write_text(prev);
         }
     }
     pasted
+}
+
+/// 等剪贴板空出来,最多 `clipboard_busy::WAIT_LIMIT`。
+async fn wait_for_clipboard() {
+    let started = std::time::Instant::now();
+    while started.elapsed() < clipboard_busy::WAIT_LIMIT && clipboard_busy::holder().is_some() {
+        tokio::time::sleep(clipboard_busy::POLL).await;
+    }
+}
+
+fn holder_name(holder: Option<&str>) -> &str {
+    match holder {
+        Some(name) if !name.is_empty() => name,
+        _ => "认不出是哪个",
+    }
+}
+
+/// 读一次焦点输入框里的字。读不到时 None。
+async fn read_box(excluded: &[String]) -> Option<caret::CaretText> {
+    let excluded = excluded.to_vec();
+    tauri::async_runtime::spawn_blocking(move || caret::read(excluded))
+        .await
+        .ok()
+        .flatten()
+}
+
+/// 粘贴之后再看一眼输入框:确定一个字都没进去时 true。看不到、拿不准时 false —— 说错了,用户
+/// 会把同一句再贴一遍。`before` 是粘贴前看到的。日志只记结论,不记内容。
+async fn nothing_went_in(
+    app: &tauri::AppHandle,
+    window: &context::Foreground,
+    before: &caret::CaretText,
+    excluded: &[String],
+) -> bool {
+    /// 第一眼没变,隔这么久再看一眼:应用可能只是反应慢。
+    const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(400);
+
+    for wait in [std::time::Duration::ZERO, LOOK_AGAIN] {
+        tokio::time::sleep(wait).await;
+        let Some(after) = read_box(excluded).await else {
+            log_info!("[output] 没法核对字进没进去({}):读不到输入框", window.app);
+            return false;
+        };
+        match caret::pasted(before, &after, context::reflects_pastes(&window.app)) {
+            caret::Pasted::Yes => {
+                log_info!("[output] 核对过:输入框里的字变了");
+                context::saw_a_paste(&window.app);
+                return false;
+            }
+            caret::Pasted::CantTell => {
+                log_info!("[output] 没法核对字进没进去({}):读到的没变", window.app);
+                return false;
+            }
+            caret::Pasted::No => {}
+        }
+    }
+    // 字没变也可能是用户动了手:空框里贴进去、马上按回车发掉了,框又空了。
+    let same_window = on_main_thread(app, || Ok(context::foreground()))
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|now| &now == window);
+    if !same_window || !input_watch::untouched() {
+        return false;
+    }
+    log_warn!("[output] 粘贴之后输入框里的字没变({}),没贴进去", window.app);
+    true
+}
+
+/// 在屏幕底下弹一句提示。主窗口多半藏着,只在那里说,用户看不到。
+fn notify(app: &tauri::AppHandle, message: &'static str) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        indicator::show_notice(&app, message).await;
+    });
+}
+
+/// 文字没贴进去、还在剪贴板里:弹提示,返回给主窗口提示用的完整说明。
+fn not_pasted(app: &tauri::AppHandle) -> String {
+    notify(app, t("没贴进去,按 Ctrl+V", "Press Ctrl+V to paste"));
+    t(
+        "这句话没能贴进输入框。它在剪贴板里,按 Ctrl+V 就能贴上",
+        "The text didn't go into the text box. It's on the clipboard; press Ctrl+V to paste it",
+    )
+    .to_string()
 }
 
 // ── Permission commands (macOS TCC) ──

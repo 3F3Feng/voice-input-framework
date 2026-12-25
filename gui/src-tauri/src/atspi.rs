@@ -270,7 +270,7 @@ pub fn read_focused(excluded: &[String]) -> Option<CaretText> {
         before,
         after,
         exact: true,
-        nearby: String::new(),
+        ..Default::default()
     })
 }
 

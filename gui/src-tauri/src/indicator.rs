@@ -11,6 +11,9 @@ pub const INDICATOR_LABEL: &str = "indicator";
 /// 失败 / 没听到声音时胶囊停留多久再关。太短看不清,太长挡着下一次录音。
 pub const FAILURE_LINGER: Duration = Duration::from_millis(2500);
 
+/// 「没贴进去」停留多久:用户要看完、再去按 Ctrl+V。
+const NOTICE_LINGER: Duration = Duration::from_secs(5);
+
 /// 每次 `show()` 加一。延迟关闭(`hide_later`)只在期间没有新的 `show()` 时
 /// 才真的关:结果 / 错误还挂在胶囊上时用户又开始了下一次录音,旧任务睡醒后
 /// 不能把正在录音的胶囊关掉。停留时间从 500 ms 拉长到 2.5 s 后,这种重叠
@@ -28,6 +31,25 @@ pub fn show(app: &tauri::AppHandle) -> Result<(), String> {
         float_over_fullscreen(app);
         return Ok(());
     }
+    create(app, None)
+}
+
+/// 胶囊已经关了之后再弹一条提示(文字没贴进输入框)。停 [`NOTICE_LINGER`] 再关,等它关了才返回。
+///
+/// 这时胶囊还在,就是用户已经开始说下一句了:不去盖它,主窗口的提示和日志里照样有。
+pub async fn show_notice(app: &tauri::AppHandle, message: &str) {
+    if app.get_webview_window(INDICATOR_LABEL).is_some() {
+        return;
+    }
+    SHOW_GEN.fetch_add(1, Ordering::SeqCst);
+    if create(app, Some(message)).is_ok() {
+        hide_later(app, NOTICE_LINGER).await;
+    }
+}
+
+/// `notice`:一打开就显示这句,不进录音状态。新窗口的页面还没加载好,这时发事件它收不到,
+/// 所以和界面语言一样在建窗口时注入。
+fn create(app: &tauri::AppHandle, notice: Option<&str>) -> Result<(), String> {
     let (sw, sh) = screen_center_bottom(app);
     let x = sw - 110;
     let y = sh - 100;
@@ -52,11 +74,7 @@ pub fn show(app: &tauri::AppHandle) -> Result<(), String> {
     .focusable(false)
     // 页面是独立的纯 HTML,用不了前端的 i18n:创建时把当前界面语言塞给它,
     // 之后切换语言靠它自己监听 `ui-language` 事件。
-    .initialization_script(if crate::i18n::is_en() {
-        "window.__VIF_LANG = 'en';"
-    } else {
-        "window.__VIF_LANG = 'zh';"
-    })
+    .initialization_script(init_script(crate::i18n::is_en(), notice))
     .title("");
 
     // 全平台使用透明窗口,让 indicator.html 里的圆角胶囊直接呈现。
@@ -84,6 +102,13 @@ pub fn show(app: &tauri::AppHandle) -> Result<(), String> {
     float_over_fullscreen(app);
 
     Ok(())
+}
+
+fn init_script(english: bool, notice: Option<&str>) -> String {
+    let lang = if english { "en" } else { "zh" };
+    // JSON 字符串就是合法的 JS 字符串,引号、换行都转义好了。
+    let notice = serde_json::json!(notice);
+    format!("window.__VIF_LANG = '{lang}'; window.__VIF_NOTICE = {notice};")
 }
 
 /// 让胶囊能浮在全屏应用之上。
@@ -258,6 +283,18 @@ fn screen_center_bottom(app: &tauri::AppHandle) -> (i32, i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn notice_is_escaped_into_the_page() {
+        assert_eq!(
+            init_script(false, None),
+            "window.__VIF_LANG = 'zh'; window.__VIF_NOTICE = null;"
+        );
+        assert_eq!(
+            init_script(true, Some("a\"b\nc")),
+            r#"window.__VIF_LANG = 'en'; window.__VIF_NOTICE = "a\"b\nc";"#
+        );
+    }
 
     #[test]
     fn no_speech_is_info_not_error() {
