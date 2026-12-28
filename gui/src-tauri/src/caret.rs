@@ -87,6 +87,13 @@ pub fn pasted(before: &CaretText, after: &CaretText, reflects: bool) -> Pasted {
     }
 }
 
+/// [`pasted`] 说没进去时,能不能自动再贴一次。要求比弹提示严:弹错了用户自己会看一眼框里,
+/// 自动贴错了就是一句话贴两遍。所以只信 Windows 自己的编辑框,而且光标位置要是读到的 —— 只读到
+/// 整个框的值时,长文只留末尾一段,字贴在中间就看不出来。
+pub fn safe_to_repeat(before: &CaretText, after: &CaretText) -> bool {
+    [before, after].iter().all(|t| t.native_edit && t.exact)
+}
+
 /// 还没回来的读取线程数。碰上卡死的应用时线程会挂一阵(系统自己的超时才放它回来),
 /// 挂着的够多了就先不读,免得一直开新线程。
 static IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
@@ -634,6 +641,24 @@ mod tests {
         assert_eq!(pasted(&written, &written, false), Pasted::CantTell);
         assert_eq!(pasted(&written, &written, true), Pasted::No);
         assert_eq!(pasted(&written, &text("上一句。这一句", false), false), Pasted::Yes);
+    }
+
+    /// 自动再贴一次只对 Windows 自己的编辑框,而且光标位置要是读到的。
+    #[test]
+    fn only_a_native_box_with_a_known_caret_is_pasted_into_twice() {
+        let native = text("上一句", true);
+        let other = text("上一句", false);
+        let value_only = CaretText {
+            exact: false,
+            ..native.clone()
+        };
+        assert!(safe_to_repeat(&native, &native));
+        assert!(!safe_to_repeat(&other, &other));
+        assert!(!safe_to_repeat(&native, &other), "焦点换到了别的框");
+        assert!(!safe_to_repeat(&native, &value_only));
+        // 弹提示照旧:这两种仍然算「没进去」
+        assert_eq!(pasted(&native, &value_only, false), Pasted::No);
+        assert_eq!(pasted(&other, &other, true), Pasted::No);
     }
 
     #[test]
