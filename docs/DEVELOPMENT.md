@@ -30,6 +30,7 @@ client/         早期的 Python 客户端(见最后一节)
 | `update.rs` / `crash.rs` / `log.rs` | 客户端自动更新、上次异常退出的提示、日志 |
 | `lan_share.rs` / `mobile_pairing.rs` | 手机直连（局域网）、配对二维码 |
 | `config.rs` / `history.rs` / `permissions.rs` / `i18n.rs` | 配置、识别历史、macOS 权限、中英文文案 |
+| `alternatives.rs` | 词语备选：核对服务端给的位置、在历史里替换 |
 
 数据流：客户端录音 → WebSocket 发给 STT 服务 → 识别 →（开着的话）STT 服务把文字转给 LLM 服务整理 →
 结果回到客户端 → 输入到光标处。客户端只和 STT 服务说话，LLM 的接口都由 STT 服务转发。

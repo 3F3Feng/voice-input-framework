@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "voice-input-framework"
-version = "2.15.0"
+version = "2.16.0"
 description = "Voice Input Framework - 跨平台语音识别与 LLM 后处理"
 readme = "README.md"
 license = {text = "MIT"}
@@ -36,6 +36,9 @@ dependencies = [
     "noisereduce>=3.0.0",
     "rich>=13.7.0",
     "click>=8.1.0",
+    # 词语备选里的同音词(services/homophones.py)。纯 Python,不到 1 MB,没有别的依赖;
+    # 没装时只是少一种备选。
+    "pypinyin>=0.53.0",
     # STT 两个引擎都要 transformers;torch 由下面的硬件 extra 指定来源
     # Whisper 系和 Cohere Transcribe 2 用。5.27.0 起才有 Cohere Transcribe 2。
     # 它对 torch 也有下限(5.20 起是 2.6),而且低了**不报错**,只当没装 torch,到加载模型时

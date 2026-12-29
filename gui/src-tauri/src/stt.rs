@@ -9,6 +9,7 @@ use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::alternatives::{self, Alternative};
 use crate::i18n::t;
 use crate::tr;
 
@@ -178,6 +179,9 @@ pub enum StreamEvent {
         /// LLM 后处理开着却没做成时的原因(此时 `text` 是原文)。见 `llm_error_of`。
         #[serde(skip_serializing_if = "Option::is_none")]
         llm_error: Option<String>,
+        /// 没把握的词和别的写法,位置是对 `text` 的。老服务端没有,或者这句都有把握时为空。
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        alternatives: Vec<Alternative>,
     },
     #[serde(rename = "error")]
     Error { message: String },
@@ -872,6 +876,7 @@ async fn receive_results(
                                 text: final_text.clone(),
                                 llm_latency_ms: llm_ms,
                                 llm_error: llm_error_of(&data),
+                                alternatives: alternatives::of_message(&data, &final_text),
                             });
                         }
                         return require_speech(final_text).map_err(RecvError::fatal);

@@ -10,8 +10,8 @@ import types
 import numpy as np
 import pytest
 
+from services import alternatives, model_catalog, vad
 from services import cohere_asr as c
-from services import model_catalog
 from services.device import Backend, for_bfloat16_weights
 from services.stt_engine import STTEngine, _infer_sync, resolve_language
 from shared.model_registry import MODELS_CONFIG
@@ -144,6 +144,23 @@ def test_hotwords_do_not_reach_the_model():
     assert _infer_sync(engine, "cohere_asr", audio, SR, "zh", "石枫") == ("石峰", "zh")
     # 自动检测时它不报语言
     assert _infer_sync(engine, "cohere_asr", audio, SR, None) == ("石峰", None)
+
+
+@pytest.mark.asyncio
+async def test_word_alternatives_do_without_its_confidence(monkeypatch):
+    """它不报写每个字有多少把握:没有「识别没把握的」那种备选,也不出错;同音词照样有。"""
+    monkeypatch.setattr(vad, "speech_probability", lambda audio, enough=2.0: 1.0)
+    engine = STTEngine()
+    engine._is_loaded, engine._model_type = True, "cohere_asr"
+    engine._model = make_engine("明天找石峰。")
+    pcm = (np.sin(np.arange(SR) / 20) * 8000).astype("<i2").tobytes()
+    result = await engine.transcribe(pcm, language="zh")
+    assert (result.text, result.hearing) == ("明天找石峰。", None)
+    assert alternatives.find(result.text, result.text, result.hearing) == []
+    found = alternatives.find(result.text, result.text, result.hearing, ["石枫"])
+    assert [(a["text"], a["options"], a["source"]) for a in found] == [
+        ("石峰", ["石枫"], "vocabulary")
+    ]
 
 
 def test_half_precision_becomes_bfloat16(monkeypatch):
