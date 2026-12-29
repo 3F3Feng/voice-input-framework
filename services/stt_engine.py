@@ -245,6 +245,11 @@ def _infer_sync(
         code = _CODE_BY_QWEN_NAME.get((spoken or lang or "").lower())
         return text, code or spoken or lang
 
+    # ── Cohere Transcribe 2 (transformers,见 services/cohere_asr.py) ──
+    # 它接不了热词和上下文(`context` 用不上),自动检测时也不报听出来的是什么语言。
+    if model_type == "cohere_asr":
+        return model.transcribe(audio_array, sample_rate, lang), lang
+
     # ── Qwen3-ASR (qwen-asr 包的接口;现在没有引擎走到这里,留给外部自定义模型) ──
     results = model.transcribe(audio=(audio_array, sample_rate), language=lang)
     if results and len(results) > 0:
@@ -294,6 +299,8 @@ def resolve_language(
     - Whisper 只有 large-v3 一代(100 种语言)才有粤语 token;更小的模型拿到
       "yue" 会直接抛错,整句识别失败。所以这些模型上粤语退回 "zh" —— 粤语按
       中文识别出来的字大体可用,总好过一个字都没有。
+    - Cohere Transcribe 2 只认 14 种语言的代码,别的会抛错:粤语同样退回 "zh",其余的让它
+      自己听。
     """
     lang = (language or "").strip()
     if not lang or lang.lower() == "auto":
@@ -306,6 +313,13 @@ def resolve_language(
             logger.info("当前 Whisper 模型不支持粤语,按中文(zh)识别")
             return "zh"
         return code
+    if model_type == "cohere_asr":
+        from services.cohere_asr import LANGUAGES
+
+        supported = "zh" if code == "yue" else code if code in LANGUAGES else None
+        if supported != code:
+            logger.info(f"Cohere Transcribe 不支持 {code},改用 {supported or '自动检测'}")
+        return supported
     # Qwen3-ASR:认不出的就原样交给它,mlx-audio 自己还会再按名字匹配一次。
     return QWEN_LANGUAGE_NAMES.get(code, lang)
 
@@ -507,6 +521,17 @@ class STTEngine:
             self._model_type = "whisper_turbo"
             return
 
+        # ── Cohere Transcribe 2 (transformers) ──
+        if engine_type == "cohere_asr":
+            from services.cohere_asr import CohereTranscribe
+            from services.device import for_bfloat16_weights
+
+            self._backend = backend = for_bfloat16_weights(backend)
+            logger.info(f"Loading {model_id} on {backend.detail} [{backend.dtype_name}]...")
+            self._model = CohereTranscribe(model_id, device, backend.torch_dtype())
+            self._model_type = "cohere_asr"
+            return
+
         # ── 未匹配引擎 ──
         raise ValueError(f"Unknown engine type: {engine_type} for model: {model_id}")
 
@@ -615,16 +640,21 @@ class STTEngine:
                     logger.debug(f"closing the old model failed: {e}")
             self._model = None
             self._model_type = None
+            # 先回收再清缓存:还被引用着的张量,清缓存时还不出来。
+            gc.collect()
             # 只在 PyTorch 已经被用过时才清它的缓存:MLX 和 llama.cpp 的模型不用它,
             # 为了清一个不存在的缓存去 import torch 要好几秒,N 卡上还会白占显存。
+            # N 卡(和 A 卡)不清的话,PyTorch 攥着那几 GB 不放,接下来 llama.cpp 的模型
+            # 可能就放不下了。
             torch = sys.modules.get("torch")
             if torch is not None:
                 try:
                     if torch.backends.mps.is_available():
                         torch.mps.empty_cache()
+                    elif torch.cuda.is_initialized():
+                        torch.cuda.empty_cache()
                 except Exception as e:  # noqa: BLE001
                     logger.debug(f"torch cache clear skipped: {e}")
-            gc.collect()
             logger.info("Old model memory released")
 
     def switch_error(self, model_name: str) -> str | None:

@@ -29,7 +29,7 @@ from __future__ import annotations
 
 import logging
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from shared.i18n import bi, en_of, localize
 
@@ -105,6 +105,19 @@ def detect(torch=None) -> Backend:
             ),
         )
     return backend
+
+
+def for_bfloat16_weights(backend: Backend) -> Backend:
+    """权重本来就是 bf16 的模型(Cohere Transcribe 2)该用的后端说明:显卡上的 fp16 换成 bf16。
+
+    上面给显卡挑 fp16,是照着 Whisper 这种 fp16 的权重来的。bf16 的数值范围和 fp32 一样大,
+    照着它训练的模型换成 fp16,中间结果有溢出成 NaN 的风险。CPU 上的 fp32 装得下,不用换;
+    `VIF_DTYPE` 指定了精度时听它的。
+    """
+    forced = (os.getenv("VIF_DTYPE") or "").strip().lower() in ("float16", "bfloat16", "float32")
+    if backend.dtype_name != "float16" or forced:
+        return backend
+    return replace(backend, dtype_name="bfloat16")
 
 
 def _forced(torch, device: str) -> Backend:

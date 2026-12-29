@@ -83,19 +83,24 @@ if (listen) {
   });
 
   // 转写失败 / 没听到声音:停留一会儿(后端负责关窗),让藏着主窗口的用户也能看到。
-  listen('indicator-error', (event) => {
-    const data = event.payload || {};
-    mode = 'failed';
-    limitDeadline = null;
-    if (labelEl) { labelEl.textContent = data.message || t('识别失败', 'Transcription failed'); labelEl.classList.remove('warn'); }
-    if (timerEl) { timerEl.textContent = ''; timerEl.classList.remove('warn'); }
-    if (levelBar) levelBar.style.display = 'none';
-    if (dotEl) {
-      dotEl.classList.remove('recording', 'processing', 'done', 'error', 'info');
-      dotEl.classList.add(data.kind === 'info' ? 'info' : 'error');
-    }
-  });
+  listen('indicator-error', (event) => showFailure(event.payload || {}));
 }
+
+function showFailure(data) {
+  mode = 'failed';
+  limitDeadline = null;
+  if (labelEl) { labelEl.textContent = data.message || t('识别失败', 'Transcription failed'); labelEl.classList.remove('warn'); }
+  if (timerEl) { timerEl.textContent = ''; timerEl.classList.remove('warn'); }
+  if (levelBar) levelBar.style.display = 'none';
+  if (dotEl) {
+    dotEl.classList.remove('recording', 'processing', 'done', 'error', 'info');
+    dotEl.classList.add(data.kind === 'info' ? 'info' : 'error');
+  }
+}
+
+// 胶囊关掉之后又弹的一条提示(文字没贴进输入框),建窗口时由 indicator.rs 注入:一打开就显示它,
+// 不进录音状态。用户这时开始说下一句,indicator-reset 会把胶囊换回录音的样子。
+if (window.__VIF_NOTICE) showFailure({ message: window.__VIF_NOTICE });
 
 // Listen for result time (emitted after transcription completes)
 if (listen) {

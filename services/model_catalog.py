@@ -31,6 +31,7 @@ _ENGINE_PACKAGES = {
     "whisper_mlx": "mlx_whisper",
     "whisper_turbo": "transformers",
     "qwen_asr_gguf": "llama_cpp",
+    "cohere_asr": "transformers",
 }
 
 
@@ -39,6 +40,16 @@ def _has_package(name: str) -> bool:
         return importlib.util.find_spec(name) is not None
     except (ImportError, ValueError):
         return False
+
+
+def _transformers_knows(model_type: str) -> bool:
+    """装着的 transformers 里有没有这个模型的实现。只看文件,不 import(那要好几秒)。"""
+    try:
+        spec = importlib.util.find_spec("transformers")
+    except (ImportError, ValueError):
+        return False
+    roots = (spec.submodule_search_locations if spec else None) or []
+    return any((Path(root) / "models" / model_type).is_dir() for root in roots)
 
 
 def unavailable_reason(info: dict[str, Any]) -> str | None:
@@ -71,10 +82,17 @@ def unavailable_reason(info: dict[str, Any]) -> str | None:
             f"环境里缺少 {package},请用 {SETUP_COMMAND} 重建环境",
             f"{package} is missing from the environment; rebuild it with {SETUP_COMMAND}",
         )
-    if engine == "whisper_turbo" and not _has_package("torch"):
+    if engine in ("whisper_turbo", "cohere_asr") and not _has_package("torch"):
         return bi(
             f"环境里缺少 torch,请用 {SETUP_COMMAND} 重建环境",
             f"torch is missing from the environment; rebuild it with {SETUP_COMMAND}",
+        )
+    if engine == "cohere_asr" and not _transformers_knows("cohere_asr_v2"):
+        # 拉了新代码但没重建环境:包在,可是版本太旧,到加载时才报「不认识的模型」。
+        return bi(
+            f"环境里的 transformers 太旧(要 5.27 以上),请用 {SETUP_COMMAND} 重建环境",
+            f"transformers in the environment is too old (5.27+ needed); "
+            f"rebuild it with {SETUP_COMMAND}",
         )
     return None
 

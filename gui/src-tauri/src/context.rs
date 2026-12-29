@@ -147,6 +147,24 @@ pub fn finish_output(window: &Foreground, text: &str) {
     input_watch::arm();
 }
 
+/// 粘贴之后读到输入框里的字变过的应用。没变过的,读到「没变」不能当成没贴进去(caret.rs 的
+/// `pasted`)。只记应用名,只在内存里。
+static REFLECTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn saw_a_paste(app: &str) {
+    if let Ok(mut apps) = REFLECTS.lock() {
+        if !app.is_empty() && !apps.iter().any(|a| a == app) {
+            apps.push(app.to_string());
+        }
+    }
+}
+
+pub fn reflects_pastes(app: &str) -> bool {
+    REFLECTS
+        .lock()
+        .is_ok_and(|apps| apps.iter().any(|a| a == app))
+}
+
 /// 记着的句子全部忘掉(设置里关掉上下文感知时)。读到的光标前后文字也一起丢掉。
 pub fn forget_outputs() {
     begin_output();
@@ -366,18 +384,6 @@ pub fn foreground() -> Option<Foreground> {
         fn GetWindowTextW(hwnd: *mut c_void, text: *mut u16, max: i32) -> i32;
         fn GetWindowThreadProcessId(hwnd: *mut c_void, process_id: *mut u32) -> u32;
     }
-    #[link(name = "kernel32")]
-    extern "system" {
-        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
-        fn QueryFullProcessImageNameW(
-            process: *mut c_void,
-            flags: u32,
-            name: *mut u16,
-            size: *mut u32,
-        ) -> i32;
-        fn CloseHandle(handle: *mut c_void) -> i32;
-    }
-    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
     unsafe {
         let hwnd = GetForegroundWindow();
@@ -393,21 +399,47 @@ pub fn foreground() -> Option<Foreground> {
         let n = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
         let title = normalize_title(&String::from_utf16_lossy(&buf[..n.max(0) as usize]));
 
-        let mut app = String::new();
-        if pid != 0 {
-            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
-            if !process.is_null() {
-                let mut path = [0u16; 1024];
-                let mut size = path.len() as u32;
-                if QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut size) != 0 {
-                    let full = String::from_utf16_lossy(&path[..size as usize]);
-                    app = exe_name(&full).to_string();
-                }
-                CloseHandle(process);
-            }
-        }
-        Some(Foreground { app, title })
+        Some(Foreground {
+            app: process_name(pid),
+            title,
+        })
     }
+}
+
+/// 这个进程的可执行文件名(`WeChat.exe`)。问不出来(没有这个进程、没权限)是空串。
+#[cfg(target_os = "windows")]
+pub fn process_name(pid: u32) -> String {
+    use std::ffi::c_void;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut c_void;
+        fn QueryFullProcessImageNameW(
+            process: *mut c_void,
+            flags: u32,
+            name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
+        fn CloseHandle(handle: *mut c_void) -> i32;
+    }
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+
+    let mut name = String::new();
+    if pid == 0 {
+        return name;
+    }
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if !process.is_null() {
+            let mut path = [0u16; 1024];
+            let mut size = path.len() as u32;
+            if QueryFullProcessImageNameW(process, 0, path.as_mut_ptr(), &mut size) != 0 {
+                let full = String::from_utf16_lossy(&path[..size as usize]);
+                name = exe_name(&full).to_string();
+            }
+            CloseHandle(process);
+        }
+    }
+    name
 }
 
 /// macOS:前台应用的显示名(`NSWorkspace.frontmostApplication.localizedName`)。标题要
@@ -603,7 +635,7 @@ mod tests {
             before: before.into(),
             after: after.into(),
             exact: true,
-            nearby: String::new(),
+            ..Default::default()
         }
     }
 
@@ -753,6 +785,23 @@ mod tests {
         assert!(is_excluded("1Password", &list));
         assert!(!is_excluded("WeChat.exe", &list));
         assert!(!is_excluded("", &list));
+    }
+
+    #[test]
+    fn an_app_is_trusted_after_one_visible_paste() {
+        assert!(!reflects_pastes("trusted-after-paste.exe"));
+        saw_a_paste("trusted-after-paste.exe");
+        assert!(reflects_pastes("trusted-after-paste.exe"));
+        // 问不出名字的应用不能互相作保
+        saw_a_paste("");
+        assert!(!reflects_pastes(""));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn process_name_of_this_process_and_of_none() {
+        assert!(process_name(std::process::id()).ends_with(".exe"));
+        assert_eq!(process_name(0), "");
     }
 
     #[test]
