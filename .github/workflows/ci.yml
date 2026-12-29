@@ -347,6 +347,49 @@ jobs:
           engine.close()
           PY
 
+      - name: Cohere Transcribe 2 runs in the environment it built
+        shell: bash
+        env:
+          PYTHONUTF8: "1"
+        run: |
+          # 走 transformers 的那条路(services/cohere_asr.py)。跑小的那个:约 0.9 GB,CPU 也不慢。
+          # 从 STTEngine 进去,顺便验证「环境够不够新」的判断和切走时的清理。
+          if [ -x .venv/Scripts/python.exe ]; then PY=.venv/Scripts/python.exe; else PY=.venv/bin/python; fi
+          "$PY" - <<'PY'
+          import asyncio, time, wave
+          import numpy as np
+          from huggingface_hub import hf_hub_download
+          from services import model_catalog
+          from services.stt_engine import STTEngine
+          from shared.model_registry import MODELS_CONFIG
+
+          name = "cohere_transcribe_nano"
+          assert model_catalog.unavailable_reason(MODELS_CONFIG[name]) is None
+
+          clip = hf_hub_download("bezzam/audio_samples", "librispeech_mr_quilter.wav", repo_type="dataset")
+          with wave.open(clip) as w:
+              assert (w.getnchannels(), w.getsampwidth(), w.getframerate()) == (1, 2, 16000)
+              pcm = w.readframes(w.getnframes())
+
+          async def main():
+              engine = STTEngine(default_model=name)
+              t = time.time()
+              assert await engine.load(), engine.load_error()
+              print(f"loaded in {time.time() - t:.1f}s on {engine.backend_info('en')}")
+              # 第二次是 40 秒以上的长录音:要切成几段,一段一段识别再接起来
+              repeats = 40 * 32000 // len(pcm) + 1
+              for language, audio in (("en", pcm), ("auto", pcm), ("en", pcm * repeats)):
+                  result = await engine.transcribe(audio, language=language)
+                  seconds = len(audio) / 32000
+                  print(f"{language}: {seconds:.1f}s of audio in {result.stt_latency_ms / 1000:.1f}s -> {result.text}")
+                  text = result.text.lower()
+                  assert "quilter" in text and "gospel" in text, result.text
+              assert text.count("gospel") >= repeats - 1, text
+              engine._reset_to("whisper_tiny")
+
+          asyncio.run(main())
+          PY
+
       # ── 两边都要:装出来的环境里 LLM 后处理的后端真的可用 ──
       - name: LLM backend is usable in the environment it built
         shell: bash

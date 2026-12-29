@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "voice-input-framework"
-version = "2.14.0"
+version = "2.15.0"
 description = "Voice Input Framework - 跨平台语音识别与 LLM 后处理"
 readme = "README.md"
 license = {text = "MIT"}
@@ -37,9 +37,11 @@ dependencies = [
     "rich>=13.7.0",
     "click>=8.1.0",
     # STT 两个引擎都要 transformers;torch 由下面的硬件 extra 指定来源
-    # Whisper 系的识别模型用(非 Apple 平台)。下限是 2.7.0 时为原生 Qwen3-ASR 提上来的;
-    # 那个引擎后来换成了 llama.cpp 上的量化版,下限留着不动,免得来回折腾已有的环境。
-    "transformers>=5.13.0",
+    # Whisper 系和 Cohere Transcribe 2 用。5.27.0 起才有 Cohere Transcribe 2。
+    # 它对 torch 也有下限(5.20 起是 2.6),而且低了**不报错**,只当没装 torch,到加载模型时
+    # 才说缺 PyTorch —— 所以下面每一处 torch 的下限、每个索引上的最高版本都要跟得上。
+    # cu124 索引最高就是 2.6.0:哪天 transformers 要 2.7,得连索引一起换。
+    "transformers>=5.27.0",
     # ── MLX:**只在 Apple Silicon 上装** ──
     # 这个 marker 是必须的,不是保险起见。mlx 现在确实为 Linux/Windows 发了
     # wheel,但 Linux x86_64 那个是残的:装得上,一 import 就
@@ -60,7 +62,7 @@ dependencies = [
     # `import torch`。哪天 mlx-whisper 不再依赖 torch,Mac 上所有模型都加载不了。
     # 别的平台的 torch 由下面的硬件 extra 指定来源,这里只管 Apple Silicon
     # (PyPI 上的默认 torch 自带 MPS)。
-    "torch>=2.2.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
+    "torch>=2.6.0; sys_platform == 'darwin' and platform_machine == 'arm64'",
 ]
 
 # ── 按硬件选 torch 的来源 ──
@@ -74,23 +76,23 @@ dependencies = [
 # Apple Silicon 什么都不用选:PyPI 上的默认 torch 自带 MPS。
 [project.optional-dependencies]
 cpu = [
-    "torch>=2.2.0",
-    "torchaudio>=2.2.0",
+    "torch>=2.6.0",
+    "torchaudio>=2.6.0",
 ]
 cuda = [
-    "torch>=2.2.0",
-    "torchaudio>=2.2.0",
+    "torch>=2.6.0",
+    "torchaudio>=2.6.0",
 ]
 rocm = [
-    "torch>=2.2.0",
-    "torchaudio>=2.2.0",
+    "torch>=2.6.0",
+    "torchaudio>=2.6.0",
     # torch 的 ROCm 版会拖这个配套 triton,而它只在 ROCm 索引上,PyPI 没有。
     # 不显式列出来,uv 不允许给它指定索引来源。ROCm 只有 Linux。
     "pytorch-triton-rocm; sys_platform == 'linux'",
 ]
 xpu = [
-    "torch>=2.2.0",
-    "torchaudio>=2.2.0",
+    "torch>=2.6.0",
+    "torchaudio>=2.6.0",
     "pytorch-triton-xpu; sys_platform == 'linux'",
 ]
 # 非 Apple 机器上的 LLM 后处理后端。MLX 只有 Apple Silicon 能跑,别的平台用 llama.cpp
@@ -179,7 +181,8 @@ explicit = true
 
 [[tool.uv.index]]
 name = "pytorch-rocm"
-url = "https://download.pytorch.org/whl/rocm6.2"
+# 不用 rocm6.2:那个索引最高只到 torch 2.5.1,transformers 5.20 起不认(见上面)。
+url = "https://download.pytorch.org/whl/rocm6.3"
 explicit = true
 
 [[tool.uv.index]]

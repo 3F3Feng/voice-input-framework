@@ -162,6 +162,25 @@ MODELS_CONFIG: dict[str, dict[str, Any]] = {
         "description": "Qwen3-ASR-1.7B 量化版 (llama.cpp, 中文最准, 建议 11GB 以上显存)",
         "description_en": "Qwen3-ASR-1.7B quantized (llama.cpp, best Chinese accuracy, 11 GB+ VRAM recommended)",
     },
+    # ── Cohere Transcribe 2(transformers,跨平台,见 services/cohere_asr.py)──
+    #
+    # 只供手动选,不参与按硬件自动挑:它接不了热词和上下文,这两样是我们改同音字的主要办法。
+    "cohere_transcribe": {
+        "model_id": "CohereLabs/cohere-transcribe-2.0",
+        "engine": "cohere_asr",
+        "memory_gb": 5.0,
+        "download_mb": 4300,
+        "description": "Cohere Transcribe 2 (transformers, 14 种语言, 比 Qwen3-ASR 慢, 热词和上下文对它不起作用, 建议配 GPU)",
+        "description_en": "Cohere Transcribe 2 (transformers, 14 languages, slower than Qwen3-ASR, ignores hotwords and context, GPU recommended)",
+    },
+    "cohere_transcribe_nano": {
+        "model_id": "CohereLabs/cohere-transcribe-2.0-nano",
+        "engine": "cohere_asr",
+        "memory_gb": 1.5,
+        "download_mb": 920,
+        "description": "Cohere Transcribe 2 Nano (transformers, 比 2B 小而快, 热词和上下文对它不起作用)",
+        "description_en": "Cohere Transcribe 2 Nano (transformers, smaller and faster than the 2B, ignores hotwords and context)",
+    },
 }
 
 

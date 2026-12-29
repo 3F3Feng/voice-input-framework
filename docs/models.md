@@ -23,6 +23,8 @@
 | `whisper_small` | Whisper Small（transformers），速度与精度折中 | ~1GB | 全平台 |
 | `whisper_medium` | Whisper Medium（transformers），有独显时适用 | ~2.5GB | 全平台 |
 | `whisper_turbo` | Whisper Large V3 Turbo（transformers），建议配 GPU | ~3GB | 全平台 |
+| `cohere_transcribe` | Cohere Transcribe 2（2B，transformers），14 种语言，**热词和上下文对它不起作用**，建议配 GPU | ~5GB | 全平台 |
+| `cohere_transcribe_nano` | Cohere Transcribe 2 Nano（0.46B，transformers），比 2B 小而快，同样不认热词和上下文 | ~1.5GB | 全平台 |
 | `whisper_cpp_base` / `whisper_cpp_large` | Whisper V3 via whisper.cpp | 1GB / 3GB | 需自行编译 `~/whisper.cpp` 并把模型放到 `~/.cache/whisper/` |
 
 **为什么非 Apple 平台用量化版 Qwen3-ASR 而不是 Whisper**：同一批中文 / 中英混说录音，`whisper_base`
@@ -30,6 +32,30 @@
 显卡上 90 秒录音 2 秒出结果，只给 2 个 CPU 线程也只要 11.5 秒。它和半精度的原版权重比过 12 段
 录音：9 段逐字相同，其余 3 段是标点和中英文之间空格的差别；权重小三分之一，识别服务也不再需要
 加载 PyTorch。
+
+**Cohere Transcribe 2**（2026-12 发布，Apache 2.0）只能手动选，不会被自动挑中：
+
+- **它没有地方塞热词和上下文**，个人词库的热词、上下文感知都帮不到识别；词库的替换规则和 LLM 整理
+  照旧。经常要写人名、术语的，Qwen3-ASR 更合适。
+- 支持阿拉伯、德、希腊、英、西、法、意、日、韩、荷兰、波兰、葡萄牙、越南语和中文。没有粤语（按中文听），
+  选了别的语言时改成自动检测。
+- **尽量在「识别语言」里指定语言**：官方说 4 秒以下的短句自动检测容易听错语言（下面的 10 句短句没遇到）。
+- 用的是官方的 `clean` 写法：「呃」和口误的重复会少写一些，不是全去掉。
+- 句末标点大约三句漏一句（Nano 将近一半），偶尔冒出繁体字；中文里的半角逗号服务端会换成全角。
+- Cohere 自己公布的中文错字率（FLEURS）：2B 6.84%，Nano 8.83%；同一张表里 Qwen3-ASR-1.7B 是
+  7.39%，0.6B 是 7.73%（原版，不是我们用的量化版）。
+- 在 RTX 4090（Windows）上用同一套录音量的（2026-12-29，39 句，Windows 自带的语音合成，加底噪和不加
+  都跑；合成的声音比真人好认，只能看个大概）：
+
+  | | 听错的字 | 6 秒左右的一句 | 28 秒的一段 | 显存 |
+  |---|---|---|---|---|
+  | Qwen3-ASR-1.7B 量化版 | 没有 | 0.12 秒 | — | 3.3–4.3 GB |
+  | Cohere Transcribe 2 | 0.5%（多半是「呃」没写） | 0.73 秒 | 3.1 秒 | 5.0 GB |
+  | Cohere Transcribe 2 Nano | 0.8%（「呃」会写成「饿」） | 0.42 秒 | 1.7 秒 | 1.5 GB |
+
+  另外 12 句带人名和术语的，给不给页面上的文字结果一字不差（石枫→时风、竞态→静态都没改过来）。
+  静音和底噪没有乱出字。
+- 要 transformers 5.27 以上。只更新了代码、没重建环境时，列表里会标成不可用并说明怎么办。
 
 ## 按硬件配好的几套
 
@@ -82,7 +108,7 @@ RTX 4090（24 GB，Windows 11，CUDA）上的最高一档，2026-10-10 对着正
    重新听到的。真的只说了一两个热词、把上一句又说一遍，不会被吃掉。只对 Qwen3-ASR 的两种版本这么做。
 4. 一小张公认的幻觉句（「谢谢观看」）整句匹配才挡。
 
-Whisper 系的模型只有第 1 道和第 4 道。
+Whisper 系和 Cohere Transcribe 2 只有第 1 道和第 4 道。
 
 ## LLM 后处理模型
 
