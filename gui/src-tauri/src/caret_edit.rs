@@ -300,18 +300,12 @@ mod imp {
         rects
     }
 
-    /// 候选条挨着哪儿放:左右是那个词,上下是从词到光标这几行(别盖住后面的字)。
-    /// 应用不说位置时 `Done(None)`。
+    /// 候选条挨着哪儿放:那个词(折了行就是它的头一行)。词滚到框外面看不见了,就用光标那一行。
+    /// 应用不说位置时 `Some(None)`。
     unsafe fn where_is(pattern: &IUIAutomationTextPattern, spot: &Spot) -> Option<Option<Rect>> {
         let (word, rest) = find(pattern, spot)?;
-        let Some(first) = rects_of(&word).first().copied() else {
-            return Some(None);
-        };
-        Some(Some(rects_of(&rest).iter().fold(first, |all, r| Rect {
-            top: all.top.min(r.top),
-            bottom: all.bottom.max(r.bottom),
-            ..all
-        })))
+        let first = rects_of(&word).first().copied();
+        Some(first.or_else(|| rects_of(&rest).last().copied()))
     }
 
     /// 核对刚打进去的那句还在光标前,并量出那个词在屏幕上的位置。
@@ -736,6 +730,20 @@ mod imp {
             assert_eq!(again, Step::Done(()));
             assert_eq!(back, Step::Done(true));
             assert!(found);
+        }
+
+        /// 一句话折成好几行:候选条挨着那个词,不是挨着句尾(在浏览器里说了三百多字,离得老远)。
+        #[test]
+        fn a_long_sentence_still_points_at_the_word() {
+            let tail = format!(",{}。", "后面还有很长的一段话".repeat(12));
+            let text = format!("把任务指派给王瑞{tail}");
+            let (place, word, lines) = with_box(RICH, &text, move |p, _| unsafe {
+                let at = spot("把任务指派给王", "瑞", &tail);
+                let (word, rest) = find(p, &at).expect("找到那个词");
+                (where_is(p, &at), rects_of(&word), rects_of(&rest).len())
+            });
+            assert!(lines > 1, "要折行才测得到");
+            assert_eq!(place, Some(word.first().copied()));
         }
 
         /// 表情、换行:每个应用数「一个字」的办法不一样,照样要找得准。
