@@ -271,6 +271,10 @@ pub struct UiConfig {
     /// 密码管理器。
     #[serde(default = "default_context_excluded_apps")]
     pub context_excluded_apps: Vec<String>,
+    /// 打进去之后,有没把握的词时在旁边弹出候选条(alt_popup.rs,先只有 Windows)。默认开。
+    /// 要「读光标前后的文字」也开着:换之前得核对输入框里还是那句。
+    #[serde(default = "default_true")]
+    pub alternatives_popup: bool,
     /// 首次启动向导(F1)走完 / 跳过了没有。
     ///
     /// 默认 false,老配置里也没有这个字段、读出来同样是 false —— 光看它分不出
@@ -410,6 +414,7 @@ impl Default for VoiceInputConfig {
                 context_awareness: true,
                 context_read_caret: true,
                 context_excluded_apps: default_context_excluded_apps(),
+                alternatives_popup: true,
                 onboarding_done: false,
                 language: default_language(),
             },
@@ -636,6 +641,7 @@ impl VoiceInputConfig {
                 context_awareness: true,
                 context_read_caret: true,
                 context_excluded_apps: default_context_excluded_apps(),
+                alternatives_popup: true,
                 onboarding_done: false,
                 language: default_language(),
             },
@@ -914,6 +920,8 @@ mod tests {
         assert!(cfg.ui.context_read_caret);
         assert!(VoiceInputConfig::default().ui.context_read_caret);
         assert_eq!(cfg.ui.context_excluded_apps, default_context_excluded_apps());
+        assert!(cfg.ui.alternatives_popup);
+        assert!(VoiceInputConfig::default().ui.alternatives_popup);
     }
 
     /// 没用的三个 UI 字段缺了也要读得出来(将来删掉它们时不至于读坏新配置)。

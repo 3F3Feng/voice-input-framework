@@ -236,6 +236,8 @@ mod tests {
     #[cfg(target_os = "windows")]
     #[test]
     fn foreground_is_not_the_test_process() {
+        // caret_edit.rs 的测试会开真的窗口,那时前台就是测试进程。
+        let _alone = crate::caret_edit::on_screen();
         assert!(!foreground_is_this_process());
     }
 }

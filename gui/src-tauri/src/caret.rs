@@ -150,6 +150,9 @@ fn tidy(text: CaretText) -> CaretText {
 }
 
 #[cfg(target_os = "windows")]
+pub(crate) use imp::{connect, pattern, typing_box, with_com, Focus};
+
+#[cfg(target_os = "windows")]
 mod imp {
     use super::{CaretText, AFTER_CHARS, BEFORE_CHARS, NEARBY_CHARS, READ_TIMEOUT};
     use std::time::Instant;
@@ -167,10 +170,14 @@ mod imp {
     };
 
     pub fn read_blocking() -> Option<CaretText> {
+        with_com(|| unsafe { read_focused() })
+    }
+
+    /// 每次一个新线程:进多线程套间(UI Automation 推荐的),用完再退出。
+    pub(crate) fn with_com<T>(f: impl FnOnce() -> T) -> T {
         unsafe {
-            // 每次一个新线程:进多线程套间(UI Automation 推荐的),读完再退出。
             let inited = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
-            let result = read_focused();
+            let result = f();
             if inited {
                 CoUninitialize();
             }
@@ -178,8 +185,7 @@ mod imp {
         }
     }
 
-    unsafe fn read_focused() -> Option<CaretText> {
-        let started = Instant::now();
+    pub(crate) unsafe fn connect() -> Option<IUIAutomation> {
         let automation: IUIAutomation =
             CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
         // 碰上卡住的应用,让系统那一侧也早点放弃(外面另有 150 ms 的总限时)。
@@ -187,6 +193,20 @@ mod imp {
             let _ = automation2.SetConnectionTimeout(300);
             let _ = automation2.SetTransactionTimeout(300);
         }
+        Some(automation)
+    }
+
+    /// 键盘焦点在什么上。
+    pub(crate) enum Focus {
+        /// 能打字的输入框或文档;有 ValuePattern 的带上。
+        Box(IUIAutomationElement, Option<IUIAutomationValuePattern>),
+        /// 不是输入框,或者只读:应用自己画的界面(微信)也是这样。
+        NotABox,
+        /// 密码框(问不出来也当它是)。
+        Secret,
+    }
+
+    pub(crate) unsafe fn typing_box(automation: &IUIAutomation) -> Option<Focus> {
         let element = automation.GetFocusedElement().ok()?;
         // 只读输入框和文档:焦点在按钮、列表上时打字本来也进不去。
         let control_type = element.CurrentControlType().ok()?;
@@ -194,7 +214,7 @@ mod imp {
             && control_type != UIA_DocumentControlTypeId
             && control_type != UIA_ComboBoxControlTypeId
         {
-            return None;
+            return Some(Focus::NotABox);
         }
         // 密码框不读;问不出来也当它是。
         if element
@@ -202,15 +222,24 @@ mod imp {
             .map(|b| b.as_bool())
             .unwrap_or(true)
         {
-            return None;
+            return Some(Focus::Secret);
         }
         let value = pattern::<IUIAutomationValuePattern>(&element, UIA_ValuePatternId);
         // 只读的(网页正文、日志窗口)不算输入的地方。
         if let Some(value) = &value {
             if value.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(false) {
-                return None;
+                return Some(Focus::NotABox);
             }
         }
+        Some(Focus::Box(element, value))
+    }
+
+    unsafe fn read_focused() -> Option<CaretText> {
+        let started = Instant::now();
+        let automation = connect()?;
+        let Focus::Box(element, value) = typing_box(&automation)? else {
+            return None;
+        };
         let chromium = element
             .CurrentFrameworkId()
             .map(|id| id.to_string() == "Chrome")
@@ -259,7 +288,10 @@ mod imp {
         })
     }
 
-    unsafe fn pattern<T: Interface>(element: &IUIAutomationElement, id: UIA_PATTERN_ID) -> Option<T> {
+    pub(crate) unsafe fn pattern<T: Interface>(
+        element: &IUIAutomationElement,
+        id: UIA_PATTERN_ID,
+    ) -> Option<T> {
         element
             .GetCurrentPattern(id)
             .ok()?
