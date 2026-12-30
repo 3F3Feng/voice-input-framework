@@ -1484,19 +1484,19 @@ async fn auto_output_after_transcribe(
     if text.is_empty() {
         return;
     }
-    let Some((enabled, method, context_awareness, popup_excluded)) = app
+    let Some((enabled, method, context_awareness, excluded, popup)) = app
         .state::<AppState>()
         .config
         .lock()
         .ok()
         .map(|c| {
-            // 候选条要核对输入框里还是不是这句,所以「读光标前后的文字」关着时不弹。
-            let popup = c.ui.alternatives_popup && c.ui.context_read_caret;
             (
                 c.ui.auto_input,
                 c.ui.input_method,
                 c.ui.context_awareness,
-                popup.then(|| c.ui.context_excluded_apps.clone()),
+                // 「读光标前后的文字」开着时是「不读文字的应用」名单,关着是 None。
+                c.ui.context_read_caret.then(|| c.ui.context_excluded_apps.clone()),
+                c.ui.alternatives_popup,
             )
         })
     else {
@@ -1522,7 +1522,19 @@ async fn auto_output_after_transcribe(
     let sentence = text;
     let separator = match &window {
         Some(w) => {
-            let (separator, basis) = context::separator_for(w, sentence);
+            let (separator, basis) = if context::landed_since_capture(w) {
+                let caret = match &excluded {
+                    Some(excluded)
+                        if caret::SUPPORTED && !context::is_excluded(&w.app, excluded) =>
+                    {
+                        read_box(excluded).await
+                    }
+                    _ => None,
+                };
+                context::separator_after_reread(w, caret.as_ref(), sentence)
+            } else {
+                context::separator_for(w, sentence)
+            };
             log_info!("[output] 和前一句之间补「{}」(依据:{})", separator, basis);
             separator
         }
@@ -1561,10 +1573,11 @@ async fn auto_output_after_transcribe(
     };
     let inserted = report == input::AutoInputReport::Inserted;
     let _ = app.emit("auto-input", report);
-    if let (true, false, Some(window), Some(excluded)) =
-        (inserted, alternatives.is_empty(), &window, popup_excluded)
+    // 候选条要核对输入框里还是不是这句,所以「读光标前后的文字」关着时不弹。
+    if let (true, Some(window), Some(excluded)) =
+        (inserted && popup && !alternatives.is_empty(), &window, &excluded)
     {
-        if !context::is_excluded(&window.app, &excluded) {
+        if !context::is_excluded(&window.app, excluded) {
             alt_popup::offer(app, window, separator, sentence, alternatives).await;
         }
     }

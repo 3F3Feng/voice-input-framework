@@ -249,8 +249,14 @@ fn head_chars(text: &str, n: usize) -> String {
 /// 每次录音开始时清掉([`begin_capture`]),一句只用一次。
 static LAST_CARET: Mutex<Option<(Foreground, CaretText)>> = Mutex::new(None);
 
+/// 最近一次录音是什么时候开始的,也就是读光标文字的时候([`landed_since_capture`])。
+static CAPTURE_STARTED: Mutex<Option<Instant>> = Mutex::new(None);
+
 /// 一次录音开始:上一次读到的光标文字作废(这次读不到时不能拿上一次的补标点)。
 pub fn begin_capture() {
+    if let Ok(mut started) = CAPTURE_STARTED.lock() {
+        *started = Some(Instant::now());
+    }
     if let Ok(mut last) = LAST_CARET.lock() {
         last.take();
     }
@@ -305,6 +311,8 @@ pub fn is_excluded(app: &str, excluded: &[String]) -> bool {
 
 /// 输出前问一句:这一句前面要补什么(见 [`separator`]),和凭什么这么定的(写日志用,不含内容)。
 ///
+/// 上一句是这次按下快捷键之后才输进去的([`landed_since_capture`]),用 [`separator_after_reread`]。
+///
 /// 先看这次录音开始时读到的光标文字,窗口换了(录音时切到了别的窗口)就不补,只用一次。没读到
 /// (微信这类应用、读文字关着、「不读的应用」)就看上一句:也输进了这个窗口、之后用户没按过键
 /// 也没点过鼠标,光标就还在那一句末尾。
@@ -315,6 +323,38 @@ pub fn separator_for(window: &Foreground, text: &str) -> (&'static str, &'static
             "读到的光标前文字",
         ),
         Some(_) => ("", "录音时换了窗口"),
+        None => separator_after_last_output(window, text, input_watch::untouched()),
+    }
+}
+
+/// 说得快:上一句还没输进 `window`,用户就按下快捷键说下一句了。那时读到的光标文字里没有上一句,
+/// 不能拿来补标点,要重新读一次(见 [`separator_after_reread`])。
+pub fn landed_since_capture(window: &Foreground) -> bool {
+    let Some(started) = CAPTURE_STARTED.lock().ok().and_then(|s| *s) else {
+        return false;
+    };
+    LAST_OUTPUT.lock().is_ok_and(|last| {
+        last.as_ref()
+            .is_some_and(|last| &last.window == window && last.at > started)
+    })
+}
+
+/// 和 [`separator_for`] 一样,用输出前重新读到的光标文字 `caret`。没读到(读文字关着、「不读的
+/// 应用」、微信)就看上一句。
+pub fn separator_after_reread(
+    window: &Foreground,
+    caret: Option<&CaretText>,
+    text: &str,
+) -> (&'static str, &'static str) {
+    // 按下快捷键时读的那一份过时了。
+    if let Ok(mut last) = LAST_CARET.lock() {
+        last.take();
+    }
+    match caret {
+        Some(caret) => (
+            separator(&caret.before, &caret.after, text),
+            "上一句刚进去,重新读到的光标前文字",
+        ),
         None => separator_after_last_output(window, text, input_watch::untouched()),
     }
 }
@@ -806,6 +846,36 @@ mod tests {
         begin_capture();
         capture(w.clone(), Some(caret("", "")));
         assert_eq!(separator_for(&w, "我们出去玩吧"), ("", "读到的光标前文字"));
+        forget_outputs();
+    }
+
+    /// 上一句还没出来就开始说下一句:按下快捷键时框还是空的,输出前要重新读。
+    /// 真机上出现过「今天下午 3 点开会记得带上合同。」,中间少一个句号。
+    #[test]
+    fn a_sentence_that_landed_after_the_hotkey_needs_a_fresh_read() {
+        let _guard = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        let tick = || std::thread::sleep(Duration::from_millis(2));
+        let w = win("notepad.exe", "笔记");
+        forget_outputs();
+        begin_capture();
+        capture(w.clone(), Some(caret("", "")));
+        // 上一句还没进去(或者根本没有上一句)
+        assert!(!landed_since_capture(&w));
+        tick();
+        finish_output(&w, "今天下午 3 点开会");
+        assert!(landed_since_capture(&w));
+        // 进的是别的窗口,和这一句没关系
+        assert!(!landed_since_capture(&win("chrome.exe", "群聊")));
+        let read = caret("今天下午 3 点开会", "");
+        assert_eq!(separator_after_reread(&w, Some(&read), "记得带上合同。").0, "。");
+        // 重新读到框是空的(已经发出去了):不能以句号开头
+        assert_eq!(separator_after_reread(&w, Some(&caret("", "")), "记得带上合同。").0, "");
+        // 过时的那一份不能留给再下一句
+        assert!(LAST_CARET.lock().unwrap().is_none());
+        // 上一句进去之后才按的快捷键:按下时读到的就是对的
+        tick();
+        begin_capture();
+        assert!(!landed_since_capture(&w));
         forget_outputs();
     }
 
