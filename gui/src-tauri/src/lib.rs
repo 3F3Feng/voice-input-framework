@@ -1554,11 +1554,14 @@ async fn auto_output_after_transcribe(
                     .as_ref()
                     .is_some_and(|excluded| !context::is_excluded(&w.app, excluded))
         })
-        .map(|w| (app.clone(), w.clone(), sentence.to_string(), alternatives));
+        .map(|w| {
+            let before = alt_popup::CaretBefore::look();
+            (app.clone(), w.clone(), sentence.to_string(), alternatives, before)
+        });
     let on_pasted = || {
-        if let Some((app, window, sentence, alternatives)) = offer.clone() {
+        if let Some((app, window, sentence, alternatives, before)) = offer.clone() {
             tauri::async_runtime::spawn(async move {
-                alt_popup::offer(&app, &window, separator, &sentence, alternatives).await;
+                alt_popup::offer(&app, &window, separator, &sentence, alternatives, before).await;
             });
         }
     };

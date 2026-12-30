@@ -18,7 +18,7 @@
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::alternatives::Alternative;
@@ -41,7 +41,7 @@ struct Active {
     /// 补在前面的标点。
     separator: String,
     alternatives: Vec<Alternative>,
-    /// 放在什么旁边:那个词,或者系统光标。都不知道时 None。
+    /// 放在什么旁边:那个词,或者估的地方。都不知道时 None。
     anchor: Option<Rect>,
     /// 页面报过来的大小,物理像素。没报过就还没显示。
     size: Option<(i32, i32)>,
@@ -165,6 +165,24 @@ pub fn prepare(app: &tauri::AppHandle) {
     let _ = app;
 }
 
+/// 贴之前光标在屏幕上哪儿。应用说不出那个词在哪时,拿它和贴完之后的光标估一个位置。
+#[derive(Clone, Default)]
+pub struct CaretBefore(Arc<Mutex<Option<Rect>>>);
+
+impl CaretBefore {
+    /// 现在就去问,不等。要在贴之前调。
+    pub fn look() -> Self {
+        let before = Self::default();
+        #[cfg(target_os = "windows")]
+        imp::look(before.0.clone());
+        before
+    }
+
+    fn get(&self) -> Option<Rect> {
+        self.0.lock().ok().and_then(|at| *at)
+    }
+}
+
 /// 收起,还没弹出来的也不弹了。
 pub fn close(app: &tauri::AppHandle) {
     #[cfg(target_os = "windows")]
@@ -181,11 +199,12 @@ pub async fn offer(
     separator: &str,
     text: &str,
     alternatives: Vec<Alternative>,
+    before: CaretBefore,
 ) {
     #[cfg(target_os = "windows")]
-    imp::offer(app, window, separator, text, alternatives).await;
+    imp::offer(app, window, separator, text, alternatives, before).await;
     #[cfg(not(target_os = "windows"))]
-    let _ = (app, window, separator, text, alternatives);
+    let _ = (app, window, separator, text, alternatives, before);
 }
 
 #[cfg(target_os = "windows")]
@@ -299,6 +318,7 @@ mod imp {
         separator: &str,
         text: &str,
         found: Vec<Alternative>,
+        before: CaretBefore,
     ) {
         let since = Instant::now();
         close(app);
@@ -315,9 +335,11 @@ mod imp {
             return;
         }
         // 只记弹没弹、为什么,不记是哪些词。
-        let word_at = match measured {
-            Step::Done(at) => at,
-            Step::Unreadable if caret_edit::keys_can_reach(&window.app, &spot) => None,
+        let (word_at, how) = match measured {
+            Step::Done(at) => (at, "核对过"),
+            Step::Unreadable if caret_edit::keys_can_reach(&window.app, &spot) => {
+                (None, "核对不了,换的时候用方向键选")
+            }
             Step::Unreadable => {
                 log_info!("[alternatives] 没弹候选条({}):读不到输入框", window.app);
                 return;
@@ -328,6 +350,19 @@ mod imp {
                     window.app
                 );
                 return;
+            }
+        };
+        let (anchor, placed) = match word_at {
+            Some(at) => (Some(at), "在词旁边"),
+            None => {
+                let typed: Vec<char> = text.chars().collect();
+                let (lead, rest) = typed.split_at(first.start.min(typed.len()));
+                let lead: String = separator.chars().chain(lead.iter().copied()).collect();
+                let rest: String = rest.iter().collect();
+                let before = before.get();
+                blocking(move || caret_edit::guess_place(target, before, &lead, &rest))
+                    .await
+                    .unwrap_or((None, "放在屏幕底下"))
             }
         };
         // 「碰过没有」刚开始看,等轮询线程看过一眼;微信那样一问就说读不到的,走到这儿太快。
@@ -351,13 +386,11 @@ mod imp {
         }
 
         log_info!(
-            "[alternatives] 要弹候选条({} 处,{})",
+            "[alternatives] 要弹候选条({},{} 处):{},{}",
+            window.app,
             found.len(),
-            match measured {
-                Step::Done(Some(_)) => "在词旁边",
-                Step::Done(None) => "核对过,应用没说词在哪",
-                _ => "读不到输入框,换的时候用方向键选",
-            }
+            how,
+            placed
         );
         if let Ok(mut active) = ACTIVE.lock() {
             *active = Some(Active {
@@ -367,7 +400,7 @@ mod imp {
                 text: text.to_string(),
                 separator: separator.to_string(),
                 alternatives: found,
-                anchor: word_at.or_else(|| caret_edit::system_caret(target)),
+                anchor,
                 size: None,
                 since,
                 until: Instant::now() + PAGE_LIMIT,
@@ -382,6 +415,21 @@ mod imp {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             tokio::join!(watch(&app, id), follow(&app, id, spot));
+        });
+    }
+
+    pub fn look(into: Arc<Mutex<Option<Rect>>>) {
+        /// 粘贴的按键最早在这么久之后送出去(lib.rs 的 `deliver_text`)。比这还慢才问出来的,可能已经是
+        /// 贴完之后的位置了。逐字输入时不等这么久,估出来的位置可能偏右一点,不要紧。
+        const BEFORE_THE_KEYS: Duration = Duration::from_millis(60);
+        let asked = Instant::now();
+        tauri::async_runtime::spawn_blocking(move || {
+            let at = caret_edit::caret_on_screen(caret_edit::foreground_window());
+            if asked.elapsed() < BEFORE_THE_KEYS {
+                if let Ok(mut into) = into.lock() {
+                    *into = at;
+                }
+            }
         });
     }
 

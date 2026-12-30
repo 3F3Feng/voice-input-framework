@@ -95,32 +95,87 @@ pub fn keys_can_reach(app: &str, spot: &Spot) -> bool {
         && one_step_each(&spot.after)
 }
 
+/// 焦点上的这个框(网页元素的 class)是不是代码编辑器,VS Code 那一类。它把字画在别处,这个框是空的,
+/// 核对不了,但方向键一下走一个字,能按键去选。VS Code 里的终端(`xterm-helper-textarea`)不算:
+/// 在那里按 Shift+← 选不中字。
+fn is_code_editor(class: &str) -> bool {
+    class
+        .split_whitespace()
+        .any(|c| c == "native-edit-context" || c == "inputarea")
+}
+
+/// 只知道光标在哪时估一下词在哪:光标从 `from` 走到 `to`,中间打出来的是 `lead` 接着 `rest`,
+/// `rest` 从哪儿开始。汉字按两个字母宽。折了行、不知道原来在哪,就用光标现在的位置。
+fn between_carets(from: Option<Rect>, to: Rect, lead: &str, rest: &str) -> Rect {
+    const SAME_LINE: i32 = 2;
+    let wide = |s: &str| -> i32 { s.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum() };
+    let Some(from) = from.filter(|f| (f.top - to.top).abs() <= SAME_LINE && f.left < to.left) else {
+        return to;
+    };
+    let (before, all) = (wide(lead), wide(lead) + wide(rest));
+    if all == 0 {
+        return to;
+    }
+    Rect {
+        left: from.left + (to.left - from.left) * before / all,
+        ..to
+    }
+}
+
+/// 连光标在哪都问不出来的应用(微信):放在输入框附近。聊天软件的输入框都在窗口靠下的地方,鼠标停在
+/// 那里多半是刚点过它,就放鼠标旁边(让开指针);不然贴着窗口的下边。
+fn near_the_box(window: Rect, mouse: Option<(i32, i32)>) -> Rect {
+    let height = window.bottom - window.top;
+    let lower_part = window.top + height * 3 / 5;
+    match mouse.filter(|(x, y)| window.contains(*x, *y) && *y >= lower_part) {
+        Some((x, y)) => Rect {
+            left: x,
+            top: y - 12,
+            right: x + 1,
+            bottom: y + 20,
+        },
+        // 窗口底下放不开(最大化了)时会翻到上面去:让开输入框大约占的那一截。
+        None => {
+            let middle = (window.left + window.right) / 2;
+            Rect {
+                left: middle,
+                top: window.bottom - height / 4,
+                right: middle + 1,
+                bottom: window.bottom,
+            }
+        }
+    }
+}
+
 #[cfg(all(test, target_os = "windows"))]
 pub use imp::on_screen;
 #[cfg(target_os = "windows")]
 pub use imp::{
-    bring_back, deselect, foreground_window, keys_right, measure, own_window_in_front, select,
-    select_by_keys, settle, system_caret, window_rect,
+    bring_back, caret_on_screen, deselect, foreground_window, guess_place, keys_right, measure,
+    own_window_in_front, select, select_by_keys, settle, window_rect,
 };
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::{plain, Rect, Spot, Step};
+    use super::{between_carets, is_code_editor, near_the_box, plain, Rect, Spot, Step};
     use crate::caret::{connect, pattern, typing_box, with_com, Focus};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
+    use windows::core::Interface;
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Ole::SafeArrayDestroy;
+    use windows::Win32::System::Variant::{VARIANT, VT_I4};
     use windows::Win32::UI::Accessibility::{
-        IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End,
+        AccessibleObjectFromWindow, IAccessible, IUIAutomation, IUIAutomationTextPattern, IUIAutomationTextRange, TextPatternRangeEndpoint_End,
         TextPatternRangeEndpoint_Start, TextUnit_Character, UIA_TextPatternId,
     };
 
     /// 应用反应慢时(Chrome 内核的应用要过一会儿才报新的选区)最多等多久,隔多久看一次。
     const PATIENCE: Duration = Duration::from_millis(400);
     const LOOK_EVERY: Duration = Duration::from_millis(25);
-    /// 一步最多做多久(里面最多等两回 [`PATIENCE`])。到点就当没做成,后台那个线程也不许再动手。
+    /// 一步最多做多久(里面最多等三回 [`PATIENCE`])。到点就当没做成,后台那个线程也不许再动手。
     const LIMIT: Duration = Duration::from_millis(1500);
 
     /// 在单独的线程里对焦点输入框做一步:UI Automation 碰上卡死的应用会挂住。
@@ -138,12 +193,33 @@ mod imp {
                     let Some(automation) = connect() else {
                         return Step::Different;
                     };
-                    match typing_box(&automation) {
+                    // Chrome 内核的程序(VS Code 也是)头一次被问到时界面还没报上来,焦点是个外壳。
+                    // 等一等;等不到就当对不上 —— 不能当「读不到」去按方向键,里面可能是终端。
+                    let focus = wait_for(|| match typing_box(&automation) {
+                        Some(Focus::NotABox) if focus_is_chromium(&automation) => None,
+                        other => Some(other),
+                    });
+                    match focus.flatten() {
                         Some(Focus::Box(element, _)) => {
-                            match pattern::<IUIAutomationTextPattern>(&element, UIA_TextPatternId) {
-                                Some(pattern) => f(&pattern, &seen),
-                                None => Step::Unreadable,
+                            let class = element
+                                .CurrentClassName()
+                                .map(|class| class.to_string())
+                                .unwrap_or_default();
+                            if is_code_editor(&class) {
+                                return Step::Unreadable;
                             }
+                            let step =
+                                match pattern::<IUIAutomationTextPattern>(&element, UIA_TextPatternId)
+                                {
+                                    Some(pattern) => f(&pattern, &seen),
+                                    None => Step::Unreadable,
+                                };
+                            if matches!(step, Step::Different) {
+                                // 只记控件的类名,不记里面的字。
+                                let class: String = class.chars().take(80).collect();
+                                crate::log_info!("[alternatives] 对不上时焦点在「{}」", class);
+                            }
+                            step
                         }
                         Some(Focus::NotABox) => Step::Unreadable,
                         Some(Focus::Secret) | None => Step::Different,
@@ -158,6 +234,13 @@ mod imp {
             gave_up.store(true, Ordering::SeqCst);
             Step::Different
         })
+    }
+
+    unsafe fn focus_is_chromium(automation: &IUIAutomation) -> bool {
+        automation
+            .GetFocusedElement()
+            .and_then(|element| element.CurrentFrameworkId())
+            .is_ok_and(|id| id.to_string() == "Chrome")
     }
 
     /// 反复看,直到 `look` 看到了,或者等够了 [`PATIENCE`]。
@@ -549,26 +632,118 @@ mod imp {
         })
     }
 
-    /// `window` 里系统光标的位置。自己画光标的应用没有。
-    pub fn system_caret(window: isize) -> Option<Rect> {
+    fn gui_info(window: isize) -> Option<GuiThreadInfo> {
         unsafe {
             let thread = GetWindowThreadProcessId(window as *mut c_void, std::ptr::null_mut());
             let mut info: GuiThreadInfo = std::mem::zeroed();
             info.size = std::mem::size_of::<GuiThreadInfo>() as u32;
-            if thread == 0 || GetGUIThreadInfo(thread, &mut info) == 0 || info.caret.is_null() {
-                return None;
-            }
-            let mut area = info.caret_rect;
-            if area.bottom <= area.top {
-                return None;
-            }
+            (thread != 0 && GetGUIThreadInfo(thread, &mut info) != 0).then_some(info)
+        }
+    }
+
+    /// `window` 里系统光标的位置。自己画光标的应用没有。
+    fn system_caret(window: isize) -> Option<Rect> {
+        let info = gui_info(window)?;
+        let mut area = info.caret_rect;
+        if info.caret.is_null() || area.bottom <= area.top {
+            return None;
+        }
+        unsafe {
             MapWindowPoints(info.caret, std::ptr::null_mut(), &mut area, 2);
-            Some(Rect {
-                left: area.left,
-                top: area.top,
-                right: area.right,
-                bottom: area.bottom,
+        }
+        Some(Rect {
+            left: area.left,
+            top: area.top,
+            right: area.right,
+            bottom: area.bottom,
+        })
+    }
+
+    /// 通过辅助功能接口问光标在哪。Chrome 内核的应用自己画光标,但这里说得出来,VS Code 的编辑器也是。
+    unsafe fn accessible_caret(window: isize) -> Option<Rect> {
+        const OBJID_CARET: u32 = 0xFFFF_FFF8;
+        let mut found = std::ptr::null_mut();
+        AccessibleObjectFromWindow(
+            HWND(window as *mut c_void),
+            OBJID_CARET,
+            &IAccessible::IID,
+            &mut found,
+        )
+        .ok()?;
+        if found.is_null() {
+            return None;
+        }
+        let caret = IAccessible::from_raw(found);
+        // 0(CHILDID_SELF):光标自己。
+        let mut itself = VARIANT::default();
+        (*itself.Anonymous.Anonymous).vt = VT_I4;
+        let (mut left, mut top, mut width, mut height) = (0, 0, 0, 0);
+        caret
+            .accLocation(&mut left, &mut top, &mut width, &mut height, &itself)
+            .ok()?;
+        (height > 0).then_some(Rect {
+            left,
+            top,
+            right: left + width.max(1),
+            bottom: top + height,
+        })
+    }
+
+    /// `window` 里的光标在屏幕上哪儿。要等那个应用回话,别在主线程上调;最多等 150 ms。
+    pub fn caret_on_screen(window: isize) -> Option<Rect> {
+        const ANSWER_LIMIT: Duration = Duration::from_millis(150);
+        if let Some(caret) = system_caret(window) {
+            return Some(caret);
+        }
+        let focus = gui_info(window)?.focus as isize;
+        let asked = if focus == 0 { window } else { focus };
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::Builder::new()
+            .name("caret-place".into())
+            .spawn(move || {
+                let _ = tx.send(with_com(|| unsafe { accessible_caret(asked) }));
             })
+            .ok()?;
+        rx.recv_timeout(ANSWER_LIMIT).ok().flatten()
+    }
+
+    fn cursor() -> Option<(i32, i32)> {
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetCursorPos(point: *mut Point) -> i32;
+        }
+        let mut at = Point { x: 0, y: 0 };
+        (unsafe { GetCursorPos(&mut at) } != 0).then_some((at.x, at.y))
+    }
+
+    /// 应用不说那个词在哪:估一个地方放候选条,和是怎么估的(写日志)。`before` 是贴之前光标在哪,
+    /// 贴进去的是 `lead` 接着 `rest`,`rest` 从那个词开始。会等字出来,别在主线程上调。
+    pub fn guess_place(
+        window: isize,
+        before: Option<Rect>,
+        lead: &str,
+        rest: &str,
+    ) -> (Option<Rect>, &'static str) {
+        let started = Instant::now();
+        let caret = loop {
+            let now = caret_on_screen(window);
+            // 还在原来的地方:字还没出来。
+            if now.is_none() || now != before || started.elapsed() >= PATIENCE {
+                break now;
+            }
+            std::thread::sleep(LOOK_EVERY);
+        };
+        if let Some(caret) = caret {
+            return (Some(between_carets(before, caret, lead, rest)), "按光标估的位置");
+        }
+        match window_rect(window) {
+            Some(window) => (Some(near_the_box(window, cursor())), "问不出光标在哪,放在输入框附近"),
+            None => (None, "放在屏幕底下"),
         }
     }
 
@@ -583,7 +758,6 @@ mod imp {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use windows::Win32::Foundation::HWND;
 
         #[repr(C)]
         struct Message {
@@ -783,8 +957,21 @@ mod imp {
             let started = Instant::now();
             assert!(!matches!(measure(&spot("", "瑞", "。")), Step::Done(_)));
             assert!(started.elapsed() < LIMIT + Duration::from_millis(500));
-            let _ = (foreground_window(), own_window_in_front(), system_caret(0));
+            let _ = (foreground_window(), own_window_in_front(), caret_on_screen(0));
             assert!(window_rect(0).is_none());
+        }
+
+        /// 问光标在哪的两条路都走一遍:编辑框拿着焦点时有系统光标;没有这个窗口时老实说不知道。
+        #[test]
+        fn the_caret_can_be_found_on_screen() {
+            let (at, area) = with_box(RICH, "把任务指派给王瑞。", |_, hwnd| {
+                (caret_on_screen(hwnd), window_rect(hwnd))
+            });
+            // CI 上窗口不一定拿得到焦点,拿不到就没有光标;有的话一定在窗口里。
+            if let (Some(at), Some(area)) = (at, area) {
+                assert!(area.contains(at.left, at.top), "{at:?} 不在 {area:?} 里");
+            }
+            assert_eq!(caret_on_screen(0), None);
         }
     }
 }
@@ -800,6 +987,45 @@ mod tests {
             text: String::new(),
             options: vec!["睿".into()],
             source: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_code_editor_is_not_a_terminal() {
+        assert!(is_code_editor("native-edit-context"));
+        assert!(is_code_editor("inputarea monaco-mouse-cursor-text"));
+        // 在 VS Code 上看到的:终端、搜索框;还有普通网页的输入框
+        for class in ["xterm-helper-textarea", "input empty", "tiptap ProseMirror", ""] {
+            assert!(!is_code_editor(class), "{class}");
+        }
+    }
+
+    #[test]
+    fn the_word_is_guessed_between_two_carets() {
+        let caret = |left: i32, top: i32| Rect { left, top, right: left + 1, bottom: top + 25 };
+        // 「指派给王瑞。」:六个字走了 120,「瑞」前面有四个
+        let at = between_carets(Some(caret(100, 77)), caret(220, 77), "指派给王", "瑞。");
+        assert_eq!((at.left, at.top, at.bottom), (180, 77, 102));
+        // 字母只有汉字一半宽
+        let at = between_carets(Some(caret(100, 77)), caret(200, 77), "ab", "瑞瑞瑞瑞");
+        assert_eq!(at.left, 120);
+        // 折了行、不知道原来在哪、什么都没打:用光标现在的位置
+        for from in [Some(caret(100, 52)), None, Some(caret(300, 77))] {
+            assert_eq!(between_carets(from, caret(220, 77), "指派给王", "瑞。"), caret(220, 77));
+        }
+        assert_eq!(between_carets(Some(caret(1, 77)), caret(220, 77), "", ""), caret(220, 77));
+    }
+
+    #[test]
+    fn without_a_caret_it_goes_near_the_box_at_the_bottom_of_the_window() {
+        let window = Rect { left: 832, top: 336, right: 1728, bottom: 1112 };
+        // 刚点过输入框:鼠标旁边,让开指针
+        let at = near_the_box(window, Some((1300, 1000)));
+        assert_eq!((at.left, at.bottom), (1300, 1020));
+        // 鼠标在聊天记录上、在窗口外面、问不出来:贴着窗口下边
+        for mouse in [Some((1300, 500)), Some((1096, 1186)), None] {
+            assert_eq!(near_the_box(window, mouse).bottom, 1112);
+            assert_eq!(near_the_box(window, mouse).left, 1280);
         }
     }
 
