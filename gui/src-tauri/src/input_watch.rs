@@ -9,7 +9,7 @@
 //! 「碰过」,也就是读不到光标文字就不补标点。
 
 #[cfg(target_os = "windows")]
-pub use imp::{arm, disarm, poll, untouched, watched_keys};
+pub use imp::{arm, cursor_in_own_area, disarm, poll, set_own_area, untouched, watched_keys};
 
 #[cfg(not(target_os = "windows"))]
 pub fn arm() {}
@@ -22,7 +22,9 @@ pub fn untouched() -> bool {
 
 #[cfg(target_os = "windows")]
 mod imp {
+    use crate::caret_edit::Rect;
     use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+    use std::sync::Mutex;
 
     /// 没在看:还没输进去过,或者正在输。
     const OFF: u8 = 0;
@@ -76,7 +78,38 @@ mod imp {
         }
     }
 
+    /// 候选条(alt_popup.rs)现在占着屏幕上哪一块。在它上面点鼠标是在选备选,不算碰过。
+    static OWN_AREA: Mutex<Option<Rect>> = Mutex::new(None);
+
+    pub fn set_own_area(area: Option<Rect>) {
+        if let Ok(mut own) = OWN_AREA.lock() {
+            *own = area;
+        }
+    }
+
+    /// 鼠标现在在候选条上。
+    pub fn cursor_in_own_area() -> bool {
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetCursorPos(point: *mut Point) -> i32;
+        }
+        let Some(area) = OWN_AREA.lock().ok().and_then(|a| *a) else {
+            return false;
+        };
+        let mut at = Point { x: 0, y: 0 };
+        unsafe { GetCursorPos(&mut at) != 0 && area.contains(at.x, at.y) }
+    }
+
     const VK_RETURN: i32 = 0x0D;
+    /// 鼠标的五个按钮。
+    fn is_mouse(vk: i32) -> bool {
+        matches!(vk, 0x01 | 0x02 | 0x04..=0x06)
+    }
 
     /// 会改变文字、挪动光标或者把消息发出去的键,加上鼠标的几个按钮。单独按 Ctrl / Shift /
     /// Alt / Win、大小写锁定、输入法切换、音量键不算:它们自己什么都不改,组合键里总有
@@ -128,7 +161,9 @@ mod imp {
 
     /// 轮询线程每一轮调一次。没在看的时候只读一个原子变量。
     pub fn poll(keys: &[i32]) {
-        WATCH.poll(keys, pressed);
+        WATCH.poll(keys, |vk| {
+            pressed(vk) && !(is_mouse(vk) && cursor_in_own_area())
+        });
     }
 
     /// 上一句输进去之后什么都没碰过(快捷键不算)。拿不准时 false。
@@ -187,6 +222,16 @@ mod imp {
             assert!(!watched_keys(&[0x78]).contains(&0x78));
             // 快捷键里有回车也照样看回车
             assert!(watched_keys(&[VK_RETURN]).contains(&VK_RETURN));
+        }
+
+        /// 在候选条上点鼠标是在选备选;键盘不管鼠标在哪都算碰过。
+        #[test]
+        fn only_mouse_buttons_can_be_ours() {
+            assert!([0x01, 0x02, 0x04, 0x05, 0x06].into_iter().all(is_mouse));
+            assert!(![0x03, 0x08, VK_RETURN, 0x41].into_iter().any(is_mouse));
+            // 没弹着候选条时,鼠标在哪都不算在它上面
+            set_own_area(None);
+            assert!(!cursor_in_own_area());
         }
 
         /// 确认 user32 的函数链接得上、调用不出事(Windows CI 上跑)。

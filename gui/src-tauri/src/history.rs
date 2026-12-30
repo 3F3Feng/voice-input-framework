@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
 use crate::alternatives::{self, Alternative};
 use crate::tr;
@@ -375,6 +375,38 @@ pub async fn history_choose_alternative(
         }
         Ok(Some(changed))
     })
+}
+
+/// 候选条里换了刚说的那句里的一个词:历史里最近的那条跟着换,存盘,告诉主窗口。
+/// 只看最前面几条:候选条只管刚打进去的那一句。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn choose_in_latest(app: &tauri::AppHandle, text: &str, start: usize, option: &str) {
+    const LATEST: usize = 5;
+    let persist = save_enabled(&app.state::<crate::AppState>());
+    let changed = with_store(app, |path, entries| {
+        let Some(entry) = entries.iter_mut().take(LATEST).find(|e| e.text == text) else {
+            return Ok(None);
+        };
+        let Some((new, rest)) =
+            alternatives::choose(&entry.text, &entry.alternatives, start, option)
+        else {
+            return Ok(None);
+        };
+        set_text(entry, new, rest);
+        let changed = entry.clone();
+        if persist && !changed.transient {
+            write_to_disk(path, entries)?;
+        }
+        Ok(Some(changed))
+    });
+    match changed {
+        Ok(Some(entry)) => {
+            crate::tray::remember_result(app, &entry.text);
+            let _ = app.emit("history-changed", entry);
+        }
+        Ok(None) => {}
+        Err(e) => crate::log_error!("[history] {}", e),
+    }
 }
 
 /// 清空:内存、文件一起清,托盘里的「最近一条」也忘掉——用户点清空,

@@ -1,8 +1,10 @@
+mod alt_popup;
 mod alternatives;
 #[cfg(target_os = "linux")]
 mod atspi;
 mod audio;
 mod caret;
+mod caret_edit;
 mod clipboard_busy;
 mod config;
 mod context;
@@ -251,6 +253,8 @@ pub fn start_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Res
             std::sync::Arc::new(move |msg: String| emit_app_warning(&warn_app, &msg));
         match recorder.start(device, on_warning) {
             Ok(note) => {
+                // 说下一句了:上一句的候选条收起来。
+                alt_popup::close(app);
                 if let Some(note) = note {
                     emit_app_warning(app, &note);
                 }
@@ -447,7 +451,7 @@ pub fn stop_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Resu
         let elapsed_ms = transcribe_start.elapsed().as_millis() as u64;
 
         match result {
-            Ok(text) => {
+            Ok((text, alternatives)) => {
                 eprintln!(
                     "[transcribe] Done: {} chars in {}ms",
                     text.len(),
@@ -461,7 +465,7 @@ pub fn stop_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Resu
                 indicator::hide_later(&app_handle, std::time::Duration::from_millis(500)).await;
                 tray::remember_result(&app_handle, &text);
                 let _ = app_handle.emit("transcribe-done", text.clone());
-                auto_output_after_transcribe(&app_handle, &text).await;
+                auto_output_after_transcribe(&app_handle, &text, alternatives).await;
             }
             Err(e) => {
                 eprintln!("[transcribe] Error: {}", e);
@@ -502,6 +506,7 @@ enum AudioStream {
     Chunks(tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>),
 }
 
+/// 返回最终的文字,和其中没把握的词(位置是对这段文字的)。
 async fn run_transcription(
     app_handle: &tauri::AppHandle,
     indicator_status: &std::sync::Arc<Mutex<String>>,
@@ -510,7 +515,7 @@ async fn run_transcription(
     stream: Option<AudioStream>,
     fallback_samples: Vec<f32>,
     src_rate: u32,
-) -> Result<String, String> {
+) -> Result<(String, Vec<alternatives::Alternative>), String> {
     let client = stt::SttClient::new(host);
     eprintln!(
         "[transcribe] Starting transcription, host={}, lang={}",
@@ -522,7 +527,11 @@ async fn run_transcription(
     let indicator_status_fwd = indicator_status.clone();
     let app_fwd = app_handle.clone();
     let event_forwarder = tokio::spawn(async move {
+        let mut found = Vec::new();
         while let Some(event) = event_rx.recv().await {
+            if let stt::StreamEvent::FinalResult { alternatives, .. } = &event {
+                found = alternatives.clone();
+            }
             match &event {
                 stt::StreamEvent::LlmStart { .. } | stt::StreamEvent::LlmProgress { .. } => {
                     if let Ok(mut status) = indicator_status_fwd.lock() {
@@ -542,6 +551,7 @@ async fn run_transcription(
             }
             let _ = app_fwd.emit("transcribe-progress", &event);
         }
+        found
     });
 
     let result = if let Some(AudioStream::Live(live)) = stream {
@@ -576,8 +586,8 @@ async fn run_transcription(
             .await
     };
 
-    let _ = event_forwarder.await;
-    result
+    let found = event_forwarder.await.unwrap_or_default();
+    result.map(|text| (text, found))
 }
 
 // ── Audio device commands ──
@@ -1464,16 +1474,31 @@ async fn auto_input(
 ///
 /// 现在识别历史照样由前端记,输出这一步不再经过 webview;「本应用在不在前台」问的是
 /// 窗口系统。
-async fn auto_output_after_transcribe(app: &tauri::AppHandle, text: &str) {
+///
+/// `alternatives`:这句里没把握的词。打进去之后在旁边弹候选条(见 alt_popup.rs)。
+async fn auto_output_after_transcribe(
+    app: &tauri::AppHandle,
+    text: &str,
+    alternatives: Vec<alternatives::Alternative>,
+) {
     if text.is_empty() {
         return;
     }
-    let Some((enabled, method, context_awareness)) = app
+    let Some((enabled, method, context_awareness, popup_excluded)) = app
         .state::<AppState>()
         .config
         .lock()
         .ok()
-        .map(|c| (c.ui.auto_input, c.ui.input_method, c.ui.context_awareness))
+        .map(|c| {
+            // 候选条要核对输入框里还是不是这句,所以「读光标前后的文字」关着时不弹。
+            let popup = c.ui.alternatives_popup && c.ui.context_read_caret;
+            (
+                c.ui.auto_input,
+                c.ui.input_method,
+                c.ui.context_awareness,
+                popup.then(|| c.ui.context_excluded_apps.clone()),
+            )
+        })
     else {
         return;
     };
@@ -1494,14 +1519,16 @@ async fn auto_output_after_transcribe(app: &tauri::AppHandle, text: &str) {
     } else {
         None
     };
-    let text = match &window {
+    let sentence = text;
+    let separator = match &window {
         Some(w) => {
-            let (separator, basis) = context::separator_for(w, text);
+            let (separator, basis) = context::separator_for(w, sentence);
             log_info!("[output] 和前一句之间补「{}」(依据:{})", separator, basis);
-            format!("{}{}", separator, text)
+            separator
         }
-        None => text.to_string(),
+        None => "",
     };
+    let text = format!("{separator}{sentence}");
     let text = text.as_str();
     let report = match decision {
         input::AutoOutput::Off => return,
@@ -1532,7 +1559,15 @@ async fn auto_output_after_transcribe(app: &tauri::AppHandle, text: &str) {
             }
         },
     };
+    let inserted = report == input::AutoInputReport::Inserted;
     let _ = app.emit("auto-input", report);
+    if let (true, false, Some(window), Some(excluded)) =
+        (inserted, alternatives.is_empty(), &window, popup_excluded)
+    {
+        if !context::is_excluded(&window.app, &excluded) {
+            alt_popup::offer(app, window, separator, sentence, alternatives).await;
+        }
+    }
 }
 
 /// 本应用的窗口是不是在前台 —— 这时自动输入只会敲给自己。问窗口系统,不问 webview。
@@ -2547,6 +2582,9 @@ pub fn run() {
             history::history_update_text,
             history::history_choose_alternative,
             history::history_clear,
+            alt_popup::alternatives_popup_state,
+            alt_popup::alternatives_popup_choose,
+            alt_popup::alternatives_popup_close,
         ])
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {

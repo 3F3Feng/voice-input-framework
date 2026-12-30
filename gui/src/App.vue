@@ -103,6 +103,12 @@
                     <textarea id="set-context-excluded" class="s-textarea" rows="3" spellcheck="false"
                       v-model="contextExcludedText" @change="saveContextExcluded"></textarea>
                   </SettingRow>
+                  <SettingRow v-if="contextReadCaret && !IS_MAC && !IS_LINUX" :label="t('在输入框旁边弹出备选', 'Show options next to the text')" label-for="set-alternatives-popup"
+                    :help="alternativesPopup
+                      ? t('文字打进去之后,有可能听错的词时,在那个词旁边弹出别的写法,点一下就换掉已经打进去的字。6 秒没动、开始打字或者点了别处就收起,之后在主界面的历史里还能换。', 'After the text goes in, words that might be misheard get a small bar with other options right next to them; click one to replace the word in place. It closes after 6 seconds, or when you type or click elsewhere. You can still change the word later in the history.')
+                      : t('不弹。可能听错的词只在主界面的历史里标出来。', 'Off. Words that might be misheard are only marked in the history.')">
+                    <ToggleSwitch id="set-alternatives-popup" v-model="alternativesPopup" @change="onAlternativesPopupToggle" />
+                  </SettingRow>
                 </template>
               </div>
             </section>
@@ -1002,7 +1008,7 @@ interface VoiceInputConfig {
   // output_choice_made 是后加的，老配置里没有。
   // save_history 是后加的(F16),老配置里没有,Rust 端默认 true。
   // onboarding_done 是后加的(F1),老配置里没有。
-  ui: { start_minimized: boolean; auto_input?: boolean; output_choice_made?: boolean; input_method?: InputMethod; save_history?: boolean; context_awareness?: boolean; context_read_caret?: boolean; context_excluded_apps?: string[]; onboarding_done?: boolean; language?: string };
+  ui: { start_minimized: boolean; auto_input?: boolean; output_choice_made?: boolean; input_method?: InputMethod; save_history?: boolean; context_awareness?: boolean; context_read_caret?: boolean; context_excluded_apps?: string[]; alternatives_popup?: boolean; onboarding_done?: boolean; language?: string };
   audio: { device: string | null; language: string };
   llm: { enabled: boolean };
   _version: string;
@@ -1071,6 +1077,8 @@ const contextAwareness = ref(true);
 /** 上下文感知时读光标前后的文字(Rust 端 caret.rs),和「不读文字的应用」(一行一个)。 */
 const contextReadCaret = ref(true);
 const contextExcludedText = ref("");
+/** 打进去之后在输入框旁边弹出备选(Rust 端 alt_popup.rs,先只有 Windows)。 */
+const alternativesPopup = ref(true);
 /** 刚关掉「保存识别历史」,在问已有的要不要删。 */
 const askClearHistory = ref(false);
 /** 与 history.rs 的 HISTORY_CAP 一致,只用于设置页的说明文字。 */
@@ -1977,6 +1985,13 @@ async function onContextReadCaretToggle() {
   }
 }
 
+async function onAlternativesPopupToggle() {
+  const on = alternativesPopup.value;
+  if (!(await saveConfigPatch(cfg => { cfg.ui.alternatives_popup = on; }))) {
+    alternativesPopup.value = !on;
+  }
+}
+
 /** 失焦时存:一行一个,逗号隔开的也认,空行去掉。 */
 async function saveContextExcluded() {
   const apps = contextExcludedText.value.split(/[\n,，]/).map(s => s.trim()).filter(Boolean);
@@ -2663,6 +2678,7 @@ async function loadConfig() {
     saveHistory.value = cfg.ui.save_history ?? true;
     contextAwareness.value = cfg.ui.context_awareness ?? true;
     contextReadCaret.value = cfg.ui.context_read_caret ?? true;
+    alternativesPopup.value = cfg.ui.alternatives_popup ?? true;
     contextExcludedText.value = (cfg.ui.context_excluded_apps ?? []).join("\n");
     selectedDevice.value = cfg.audio.device;
     // 旧配置没有 server.mode / server.local，Rust 端补了默认值；这里仍然
@@ -4143,6 +4159,18 @@ onMounted(async () => {
       // 以前这里用 document.hasFocus() 判断主窗口在不在前台再 invoke —— 开机自启、
       // 主窗口从没显示过时那个 webview 一直以为自己有焦点,每一句都被跳过了。
     }
+  });
+
+  // 在输入框旁边的候选条里换了一个词(alt_popup.rs):历史已经改好存盘了,这里跟着刷新;
+  // 结果卡片上还是这一条、也没手改过的话,一起换掉。
+  listen<HistoryEntry>("history-changed", (event) => {
+    const entry = event.payload;
+    if (currentHistory?.id === entry.id && result.value === currentHistory.text) {
+      currentHistory = { id: entry.id, text: entry.text };
+      result.value = entry.text;
+      resultOriginal.value = entry.original || "";
+    }
+    refreshHistory();
   });
 
   // Rust 自动输出的结果(lib.rs `auto_output_after_transcribe`)。Rust 已经记过日志,toast 不再重复记。

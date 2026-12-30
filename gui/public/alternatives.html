@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html>
+<head><meta charset="utf-8"><title>.</title>
+<style>
+/* 候选条(src-tauri/src/alt_popup.rs)。字号、行高、按钮边距和那边的 size_of 对着算,要一起改。 */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { background: transparent !important; overflow: hidden; height: 100vh; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei UI", sans-serif; font-size: 14px; user-select: none; -webkit-user-select: none; cursor: default; }
+.bar { height: 100vh; padding: 4px 6px 4px 10px; background: rgb(15, 15, 25); color: #e5e7eb; border: 1px solid rgba(255,255,255,0.16); border-radius: 10px; }
+.row { height: 32px; display: flex; align-items: center; white-space: pre; }
+.near { color: #9ca3af; }
+.word { border-bottom: 2px dotted #fbbf24; line-height: 1.3; }
+.arrow { width: 30px; text-align: center; color: #9ca3af; flex-shrink: 0; }
+.option { font: inherit; color: #fff; background: rgba(255,255,255,0.12); border: 1px solid rgba(255,255,255,0.18); border-radius: 6px; height: 24px; padding: 0 10px; margin-right: 6px; cursor: pointer; flex-shrink: 0; }
+.option:hover { background: #3b82f6; border-color: #3b82f6; }
+.close { margin-left: auto; width: 24px; height: 24px; border: none; border-radius: 6px; background: none; color: #9ca3af; font-size: 12px; cursor: pointer; flex-shrink: 0; }
+.close:hover { background: rgba(255,255,255,0.12); color: #fff; }
+.busy .option { opacity: 0.5; pointer-events: none; }
+</style>
+</head>
+<body>
+<div class="bar" id="bar"></div>
+<script>
+const invoke = window.__TAURI__?.core?.invoke;
+const english = window.__VIF_LANG === 'en';
+const bar = document.getElementById('bar');
+
+function piece(tag, cls, text) {
+  const el = document.createElement(tag);
+  el.className = cls;
+  // 用户说的话:只当文字放进去。
+  el.textContent = text;
+  return el;
+}
+
+function render(rows) {
+  bar.classList.remove('busy');
+  bar.replaceChildren(...rows.map((row, i) => {
+    const line = piece('div', 'row', '');
+    line.append(
+      piece('span', 'near', row.before),
+      piece('span', 'word', row.word),
+      piece('span', 'near', row.after),
+      piece('span', 'arrow', '→'),
+    );
+    for (const option of row.options) {
+      const button = piece('button', 'option', option);
+      button.title = english ? 'Replace it in the text' : '把打进去的字换成这个';
+      button.addEventListener('click', () => choose(row.start, option));
+      line.append(button);
+    }
+    if (i === 0) {
+      const close = piece('button', 'close', '✕');
+      close.title = english ? 'Close' : '关闭';
+      close.addEventListener('click', () => invoke?.('alternatives_popup_close').catch(() => {}));
+      line.append(close);
+    }
+    return line;
+  }));
+}
+
+async function choose(start, option) {
+  if (bar.classList.contains('busy')) return;
+  bar.classList.add('busy');
+  try {
+    const rows = await invoke('alternatives_popup_choose', { start, option });
+    // 没换成时窗口已经关了,回来的是空的。
+    if (rows.length) render(rows);
+  } catch (_) { bar.classList.remove('busy'); }
+}
+
+invoke?.('alternatives_popup_state').then(render).catch(() => {});
+</script>
+</body>
+</html>

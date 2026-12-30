@@ -147,6 +147,22 @@ pub fn finish_output(window: &Foreground, text: &str) {
     input_watch::arm();
 }
 
+/// 输进 `window` 的那句被用户在候选条里换了个词:记着的也跟着换,下一句的前文才对得上。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn replace_output(window: &Foreground, old: &str, new: &str) {
+    if let Ok(mut recent) = RECENT.lock() {
+        replace_recent(&mut recent, window, old.trim(), new.trim());
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn replace_recent(recent: &mut VecDeque<Recent>, window: &Foreground, old: &str, new: &str) {
+    let last = recent.iter_mut().rev().find(|r| &r.window == window && r.text == old);
+    if let Some(last) = last {
+        last.text = new.to_string();
+    }
+}
+
 /// 粘贴之后读到输入框里的字变过的应用。没变过的,读到「没变」不能当成没贴进去(caret.rs 的
 /// `pasted`)。只记应用名,只在内存里。
 static REFLECTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -625,6 +641,22 @@ mod tests {
         // 括号里不是数字的是标题本身的一部分
         assert_eq!(normalize_title("(草稿) 周报"), "(草稿) 周报");
         assert_eq!(normalize_title("  "), "");
+    }
+
+    /// 候选条里换了一个词:同一个窗口里最近的那一句跟着换,别的窗口里说过同样的话不动。
+    #[test]
+    fn a_word_changed_in_the_popup_changes_the_remembered_sentence() {
+        let (here, there) = (win("notepad.exe", "笔记"), win("chrome.exe", "群聊"));
+        let t0 = Instant::now();
+        let mut recent = VecDeque::new();
+        for w in [&here, &there, &here] {
+            push_recent(&mut recent, w.clone(), "指派给王瑞。".into(), t0);
+        }
+        replace_recent(&mut recent, &here, "指派给王瑞。", "指派给王睿。");
+        let texts: Vec<&str> = recent.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(texts, ["指派给王瑞。", "指派给王瑞。", "指派给王睿。"]);
+        replace_recent(&mut recent, &here, "没说过的", "不该出现");
+        assert!(recent.iter().all(|r| r.text != "不该出现"));
     }
 
     /// 下面几个测试动的是全局的 RECENT / LAST_CARET / LAST_OUTPUT,测试是并行跑的,排个队。
