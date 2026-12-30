@@ -95,6 +95,8 @@ pub fn keys_can_reach(app: &str, spot: &Spot) -> bool {
         && one_step_each(&spot.after)
 }
 
+#[cfg(all(test, target_os = "windows"))]
+pub use imp::on_screen;
 #[cfg(target_os = "windows")]
 pub use imp::{
     bring_back, deselect, foreground_window, keys_right, measure, own_window_in_front, select,
@@ -576,6 +578,13 @@ mod imp {
         }
     }
 
+    /// 测试是并行跑的:开真窗口的、问前台是谁的,一次只跑一个。
+    #[cfg(test)]
+    pub fn on_screen() -> std::sync::MutexGuard<'static, ()> {
+        static SCREEN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        SCREEN.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// 对着真的编辑框跑一遍:找到、选中、换掉、光标回句尾。Windows CI 上跑。
     #[cfg(test)]
     mod tests {
@@ -637,6 +646,7 @@ mod imp {
             f: impl FnOnce(&IUIAutomationTextPattern, isize) -> T + Send + 'static,
         ) -> T {
             const VISIBLE_POPUP_MULTILINE: u32 = 0x9000_0000 | 0x0004;
+            let _alone = on_screen();
             unsafe {
                 LoadLibraryW(wide("Msftedit.dll").as_ptr());
                 let hwnd = CreateWindowExW(
@@ -761,6 +771,7 @@ mod imp {
         /// 没有输入框拿着焦点的地方也不能出事、不能卡住。
         #[test]
         fn asking_without_a_box_in_focus_is_harmless() {
+            let _alone = on_screen();
             let started = Instant::now();
             assert!(!matches!(measure(&spot("", "瑞", "。")), Step::Done(_)));
             assert!(started.elapsed() < LIMIT + Duration::from_millis(500));
