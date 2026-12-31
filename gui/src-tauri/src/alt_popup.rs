@@ -9,12 +9,16 @@
 //! - **换字**:选中那个词,用平常粘贴的那条路贴上备选,光标放回句尾。任何一步对不上就不碰目标窗口,
 //!   把改好的整句放进剪贴板并提示。历史、下一句的前文跟着换。
 //!
-//! 页面是 public/alternatives.html。它自己来问要显示什么(`alternatives_popup_state`),不靠事件:
-//! 事件要给这个窗口单独开权限,而且页面没加载好之前发的它收不到。
+//! **要快**:字一进去就弹,不等剪贴板还原。窗口只有一个,第一次录音时建好就留着,不弹时藏起来
+//! ([`prepare`])—— 现建一个要 200 ms 上下。
+//!
+//! 页面是 public/alternatives.html。要显示什么由这边直接推给它,它刚加载好时也会自己来问一次
+//! (`alternatives_popup_state`)。窗口多大由**页面量好了报过来**(`alternatives_popup_fit`),报了才
+//! 显示:系统设置里的「文本大小」会让网页整个放大,按字数算的窗口装不下,边上的东西会被切掉。
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::alternatives::Alternative;
@@ -37,6 +41,12 @@ struct Active {
     /// 补在前面的标点。
     separator: String,
     alternatives: Vec<Alternative>,
+    /// 放在什么旁边:那个词,或者估的地方。都不知道时 None。
+    anchor: Option<Rect>,
+    /// 页面报过来的大小,物理像素。没报过就还没显示。
+    size: Option<(i32, i32)>,
+    /// 字是什么时候贴进去的,写日志用。
+    since: Instant,
     until: Instant,
     /// 正在换:先别收起,也别再接一次点击。
     busy: bool,
@@ -53,6 +63,25 @@ pub struct Row {
     word: String,
     after: String,
     options: Vec<String>,
+}
+
+/// 页面要显示的。没弹着时 `id` 是 0、没有行。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct View {
+    id: u64,
+    english: bool,
+    rows: Vec<Row>,
+}
+
+fn view() -> View {
+    let Ok(active) = ACTIVE.lock() else {
+        return View::default();
+    };
+    active.as_ref().map_or_else(View::default, |a| View {
+        id: a.id,
+        english: crate::i18n::is_en(),
+        rows: rows(&a.text, &a.alternatives),
+    })
 }
 
 /// 词前后各带几个字:光一个「瑞」看不出是哪儿的。
@@ -79,30 +108,6 @@ fn rows(text: &str, alternatives: &[Alternative]) -> Vec<Row> {
         .collect()
 }
 
-// 下面几个数和 alternatives.html 的样式对着算,改一边要改另一边。
-const FONT: f64 = 14.0;
-const ROW_HEIGHT: f64 = 32.0;
-const FRAME: f64 = 10.0;
-
-/// 窗口多大,逻辑像素。窗口外圈是透明的话,用户点光标旁边会点在它上面,所以按内容算,宁可略宽
-/// (页面会撑满窗口)。
-fn size_of(rows: &[Row]) -> (f64, f64) {
-    let wide = |s: &str| -> f64 {
-        s.chars()
-            .map(|c| if c.is_ascii() { FONT * 0.62 } else { FONT })
-            .sum()
-    };
-    let width = rows
-        .iter()
-        .map(|r| {
-            let options: f64 = r.options.iter().map(|o| wide(o) + 28.0).sum();
-            // 左右边距、箭头、右边的关闭按钮
-            wide(&r.before) + wide(&r.word) + wide(&r.after) + options + 20.0 + 30.0 + 30.0
-        })
-        .fold(120.0, f64::max);
-    (width.min(640.0).ceil(), rows.len() as f64 * ROW_HEIGHT + FRAME)
-}
-
 /// 放在 `anchor`(那个词)下面;底下放不开就放上面;左右不出屏幕的可用范围 `area`。物理像素。
 fn place(anchor: &Rect, size: (i32, i32), area: &Rect) -> (i32, i32) {
     const GAP: i32 = 6;
@@ -120,12 +125,17 @@ fn place(anchor: &Rect, size: (i32, i32), area: &Rect) -> (i32, i32) {
 }
 
 #[tauri::command]
-pub async fn alternatives_popup_state() -> Vec<Row> {
-    ACTIVE
-        .lock()
-        .ok()
-        .and_then(|a| a.as_ref().map(|a| rows(&a.text, &a.alternatives)))
-        .unwrap_or_default()
+pub async fn alternatives_popup_state() -> View {
+    view()
+}
+
+/// 页面画好了 `id` 那一条,要这么大(物理像素):摆好位置,显示。
+#[tauri::command]
+pub async fn alternatives_popup_fit(app: tauri::AppHandle, id: u64, width: f64, height: f64) {
+    #[cfg(target_os = "windows")]
+    imp::fit(&app, id, (width.ceil() as i32, height.ceil() as i32));
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, id, width, height);
 }
 
 /// 用户点了 `start` 处那个词的 `option`。返回换完之后要显示的;没换成时已经收起了,返回空的。
@@ -134,12 +144,12 @@ pub async fn alternatives_popup_choose(
     app: tauri::AppHandle,
     start: usize,
     option: String,
-) -> Vec<Row> {
+) -> View {
     #[cfg(target_os = "windows")]
     imp::choose(&app, start, &option).await;
     #[cfg(not(target_os = "windows"))]
     let _ = (app, start, option);
-    alternatives_popup_state().await
+    view()
 }
 
 #[tauri::command]
@@ -147,7 +157,33 @@ pub async fn alternatives_popup_close(app: tauri::AppHandle) {
     close(&app);
 }
 
-/// 收起。没弹着时什么都不做。
+/// 先把窗口建好藏着,等会儿要弹时不用现建。录音开始时调:反正要等用户说完。
+pub fn prepare(app: &tauri::AppHandle) {
+    #[cfg(target_os = "windows")]
+    imp::prepare(app);
+    #[cfg(not(target_os = "windows"))]
+    let _ = app;
+}
+
+/// 贴之前光标在屏幕上哪儿。应用说不出那个词在哪时,拿它和贴完之后的光标估一个位置。
+#[derive(Clone, Default)]
+pub struct CaretBefore(Arc<Mutex<Option<Rect>>>);
+
+impl CaretBefore {
+    /// 现在就去问,不等。要在贴之前调。
+    pub fn look() -> Self {
+        let before = Self::default();
+        #[cfg(target_os = "windows")]
+        imp::look(before.0.clone());
+        before
+    }
+
+    fn get(&self) -> Option<Rect> {
+        self.0.lock().ok().and_then(|at| *at)
+    }
+}
+
+/// 收起,还没弹出来的也不弹了。
 pub fn close(app: &tauri::AppHandle) {
     #[cfg(target_os = "windows")]
     imp::close(app);
@@ -163,11 +199,12 @@ pub async fn offer(
     separator: &str,
     text: &str,
     alternatives: Vec<Alternative>,
+    before: CaretBefore,
 ) {
     #[cfg(target_os = "windows")]
-    imp::offer(app, window, separator, text, alternatives).await;
+    imp::offer(app, window, separator, text, alternatives, before).await;
     #[cfg(not(target_os = "windows"))]
-    let _ = (app, window, separator, text, alternatives);
+    let _ = (app, window, separator, text, alternatives, before);
 }
 
 #[cfg(target_os = "windows")]
@@ -179,24 +216,100 @@ mod imp {
     use crate::{log_info, log_warn};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use tauri::{window::Color, Manager, WebviewWindowBuilder};
+    use tauri::{window::Color, Manager, WebviewWindow, WebviewWindowBuilder};
     use tauri_plugin_clipboard_manager::ClipboardExt;
 
-    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    const LABEL: &str = "alternatives";
+    /// 从开始看用户碰没碰过键盘鼠标,到问得出结果,最少要多久(hotkey.rs 每 10 ms 看一次)。
+    const FIRST_LOOK: Duration = Duration::from_millis(40);
+    /// 清空页面之后多久再藏窗口:要让它把空的画出来。
+    const BLANK: Duration = Duration::from_millis(50);
+    /// 页面最多多久要把大小报过来。
+    const PAGE_LIMIT: Duration = Duration::from_secs(3);
+    /// 弹出来之后过多久再量一次位置:字刚进去时输入框可能还在长高、换行。
+    const LOOK_AGAIN: Duration = Duration::from_millis(350);
 
-    /// 每一条用自己的窗口名:关窗是异步的,同名的马上再建会失败。
-    fn label(id: u64) -> String {
-        format!("alternatives-{id}")
+    /// 现在是第几条。每弹一条、每收一次都加一,还在半路上的那条看到对不上就不弹了。
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+    fn next_generation() -> u64 {
+        GENERATION.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    /// 那个窗口,没有就建一个(藏着)。
+    async fn window(app: &tauri::AppHandle) -> Result<WebviewWindow, String> {
+        // 录音开始时和要弹时可能同时来建。
+        static BUILDING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+        let _one_at_a_time = BUILDING.lock().await;
+        if let Some(window) = app.get_webview_window(LABEL) {
+            return Ok(window);
+        }
+        let window = WebviewWindowBuilder::new(
+            app,
+            LABEL,
+            tauri::WebviewUrl::App("alternatives.html".into()),
+        )
+        .inner_size(200.0, 44.0)
+        .decorations(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .shadow(false)
+        // 绝不能拿焦点,理由见 indicator.rs。显示也不用 `show()`:它在 Windows 上会激活窗口。
+        .focused(false)
+        .focusable(false)
+        .visible(false)
+        .title("")
+        .transparent(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+        let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
+        Ok(window)
+    }
+
+    pub fn prepare(app: &tauri::AppHandle) {
+        /// 让录音胶囊先出来:建窗口要占着主线程。
+        const AFTER_INDICATOR: Duration = Duration::from_millis(400);
+        let wanted = app.state::<crate::AppState>().config.lock().is_ok_and(|c| {
+            c.ui.alternatives_popup
+                && c.ui.auto_input
+                && c.ui.context_awareness
+                && c.ui.context_read_caret
+                && c.ui.input_method != config::InputMethod::Copy
+        });
+        if !wanted || app.get_webview_window(LABEL).is_some() {
+            return;
+        }
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(AFTER_INDICATOR).await;
+            if let Err(e) = window(&app).await {
+                log_warn!("[alternatives] 候选条窗口没建起来: {}", e);
+            }
+        });
     }
 
     pub fn close(app: &tauri::AppHandle) {
-        let Some(active) = ACTIVE.lock().ok().and_then(|mut a| a.take()) else {
+        next_generation();
+        if ACTIVE.lock().ok().and_then(|mut a| a.take()).is_none() {
+            return;
+        }
+        input_watch::set_own_area(None);
+        let Some(window) = app.get_webview_window(LABEL) else {
             return;
         };
-        input_watch::set_own_area(None);
-        if let Some(window) = app.get_webview_window(&label(active.id)) {
-            let _ = window.close();
-        }
+        // 先清空再藏:藏着的窗口不再画,不清的话下次弹出来头一眼还是这次的内容。
+        let _ = window.eval("window.__show && window.__show(null)");
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(BLANK).await;
+            // 这一会儿里又弹了新的一条。
+            if ACTIVE.lock().is_ok_and(|a| a.is_some()) {
+                return;
+            }
+            if let Ok(hwnd) = window.hwnd() {
+                hide(hwnd.0 as *mut c_void);
+            }
+        });
     }
 
     pub async fn offer(
@@ -205,8 +318,12 @@ mod imp {
         separator: &str,
         text: &str,
         found: Vec<Alternative>,
+        before: CaretBefore,
     ) {
+        let since = Instant::now();
         close(app);
+        let id = next_generation();
+        let outdated = || GENERATION.load(Ordering::SeqCst) != id;
         let found = alternatives::fitting(found, text);
         let target = caret_edit::foreground_window();
         let Some(first) = found.first() else {
@@ -214,10 +331,15 @@ mod imp {
         };
         let spot = Spot::of(text, first);
         let measured = measure(spot.clone()).await;
+        if outdated() {
+            return;
+        }
         // 只记弹没弹、为什么,不记是哪些词。
-        let word_at = match measured {
-            Step::Done(at) => at,
-            Step::Unreadable if caret_edit::keys_can_reach(&window.app, &spot) => None,
+        let (word_at, how) = match measured {
+            Step::Done(at) => (at, "核对过"),
+            Step::Unreadable if caret_edit::keys_can_reach(&window.app, &spot) => {
+                (None, "核对不了,换的时候用方向键选")
+            }
             Step::Unreadable => {
                 log_info!("[alternatives] 没弹候选条({}):读不到输入框", window.app);
                 return;
@@ -230,6 +352,24 @@ mod imp {
                 return;
             }
         };
+        let (anchor, placed) = match word_at {
+            Some(at) => (Some(at), "在词旁边"),
+            None => {
+                let typed: Vec<char> = text.chars().collect();
+                let (lead, rest) = typed.split_at(first.start.min(typed.len()));
+                let lead: String = separator.chars().chain(lead.iter().copied()).collect();
+                let rest: String = rest.iter().collect();
+                let before = before.get();
+                blocking(move || caret_edit::guess_place(target, before, &lead, &rest))
+                    .await
+                    .unwrap_or((None, "放在屏幕底下"))
+            }
+        };
+        // 「碰过没有」刚开始看,等轮询线程看过一眼;微信那样一问就说读不到的,走到这儿太快。
+        tokio::time::sleep(FIRST_LOOK.saturating_sub(since.elapsed())).await;
+        if outdated() {
+            return;
+        }
         // 快捷键不算「碰过」,所以正在说下一句要另外看。
         let talking = app
             .state::<crate::AppState>()
@@ -245,9 +385,13 @@ mod imp {
             return;
         }
 
-        let id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
-        let size = size_of(&rows(text, &found));
-        let spots = found.len();
+        log_info!(
+            "[alternatives] 要弹候选条({},{} 处):{},{}",
+            window.app,
+            found.len(),
+            how,
+            placed
+        );
         if let Ok(mut active) = ACTIVE.lock() {
             *active = Some(Active {
                 id,
@@ -256,26 +400,37 @@ mod imp {
                 text: text.to_string(),
                 separator: separator.to_string(),
                 alternatives: found,
-                until: Instant::now() + LINGER,
+                anchor,
+                size: None,
+                since,
+                until: Instant::now() + PAGE_LIMIT,
                 busy: false,
             });
         }
-        if let Err(e) = show(app, id, target, word_at, size) {
-            log_warn!("[alternatives] 候选条窗口没建起来: {}", e);
+        if let Err(e) = send(app, id).await {
+            log_warn!("[alternatives] 候选条没弹出来: {}", e);
             close(app);
             return;
         }
-        log_info!(
-            "[alternatives] 弹出候选条({} 处,{})",
-            spots,
-            match measured {
-                Step::Done(Some(_)) => "在词旁边",
-                Step::Done(None) => "核对过,应用没说词在哪",
-                _ => "读不到输入框,换的时候用方向键选",
-            }
-        );
         let app = app.clone();
-        tauri::async_runtime::spawn(async move { watch(app, id).await });
+        tauri::async_runtime::spawn(async move {
+            tokio::join!(watch(&app, id), follow(&app, id, spot));
+        });
+    }
+
+    pub fn look(into: Arc<Mutex<Option<Rect>>>) {
+        /// 粘贴的按键最早在这么久之后送出去(lib.rs 的 `deliver_text`)。比这还慢才问出来的,可能已经是
+        /// 贴完之后的位置了。逐字输入时不等这么久,估出来的位置可能偏右一点,不要紧。
+        const BEFORE_THE_KEYS: Duration = Duration::from_millis(60);
+        let asked = Instant::now();
+        tauri::async_runtime::spawn_blocking(move || {
+            let at = caret_edit::caret_on_screen(caret_edit::foreground_window());
+            if asked.elapsed() < BEFORE_THE_KEYS {
+                if let Ok(mut into) = into.lock() {
+                    *into = at;
+                }
+            }
+        });
     }
 
     async fn measure(spot: Spot) -> Step<Option<Rect>> {
@@ -284,16 +439,112 @@ mod imp {
             .unwrap_or(Step::Different)
     }
 
-    /// 建窗口,摆好位置再显示。
-    fn show(
+    /// 把内容推给页面。它画好之后来调 [`fit`],那时才显示。
+    async fn send(app: &tauri::AppHandle, id: u64) -> Result<(), String> {
+        let window = window(app).await?;
+        let Some((target, anchor)) = ACTIVE
+            .lock()
+            .ok()
+            .and_then(|a| a.as_ref().filter(|a| a.id == id).map(|a| (a.target, a.anchor)))
+        else {
+            return Ok(());
+        };
+        // 先(藏着)挪到要弹的那块屏幕上:几块屏幕缩放不同时,页面要按那块的缩放量大小。
+        let size = (200, 44);
+        let at = spot_on_screen(app, target, anchor, size)?;
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as *mut c_void;
+        put_window(hwnd, at, size, false);
+        // JSON 就是合法的 JS;页面只把它当文字放进去。窗口刚建、页面还没加载好时这句不起作用,
+        // 它加载好了会自己来问。
+        let view = serde_json::to_string(&view()).map_err(|e| e.to_string())?;
+        window
+            .eval(format!("window.__show && window.__show({view})"))
+            .map_err(|e| e.to_string())
+    }
+
+    /// 页面说要这么大:摆好,显示。换了词、挪到缩放不同的屏幕上之后还会再来。
+    pub fn fit(app: &tauri::AppHandle, id: u64, size: (i32, i32)) {
+        let first = {
+            let Ok(mut active) = ACTIVE.lock() else {
+                return;
+            };
+            let Some(active) = active.as_mut().filter(|a| a.id == id) else {
+                return;
+            };
+            let first = active.size.is_none();
+            active.size = Some(size);
+            if first {
+                active.until = Instant::now() + LINGER;
+            }
+            first.then_some(active.since)
+        };
+        if let Err(e) = lay_out(app, id) {
+            log_warn!("[alternatives] 候选条没弹出来: {}", e);
+            close(app);
+            return;
+        }
+        if let Some(since) = first {
+            log_info!(
+                "[alternatives] 弹出来了,贴完之后 {} ms,{}×{}",
+                since.elapsed().as_millis(),
+                size.0,
+                size.1
+            );
+        }
+    }
+
+    /// 按现在的位置和大小摆好,显示。
+    fn lay_out(app: &tauri::AppHandle, id: u64) -> Result<(), String> {
+        let Some((target, anchor, size)) = ACTIVE.lock().ok().and_then(|a| {
+            let active = a.as_ref().filter(|a| a.id == id)?;
+            Some((active.target, active.anchor, active.size?))
+        }) else {
+            return Ok(());
+        };
+        let window = app.get_webview_window(LABEL).ok_or("窗口没了")?;
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as *mut c_void;
+        let (left, top) = spot_on_screen(app, target, anchor, size)?;
+        input_watch::set_own_area(Some(Rect {
+            left,
+            top,
+            right: left + size.0,
+            bottom: top + size.1,
+        }));
+        put_window(hwnd, (left, top), size, true);
+        Ok(())
+    }
+
+    /// 弹出来之后再量一次:输入框长高、换行了,词就不在原来的地方了。
+    async fn follow(app: &tauri::AppHandle, id: u64, spot: Spot) {
+        tokio::time::sleep(LOOK_AGAIN).await;
+        // 换过词了,或者正在换:量的那个词已经不在了。
+        let still = |a: &Active| a.id == id && !a.busy && a.anchor.is_some();
+        if !ACTIVE.lock().is_ok_and(|a| a.as_ref().is_some_and(still)) {
+            return;
+        }
+        let Step::Done(Some(now)) = measure(spot).await else {
+            return;
+        };
+        let moved = ACTIVE.lock().is_ok_and(|mut a| {
+            a.as_mut().filter(|a| still(a)).is_some_and(|a| {
+                let moved = a.anchor != Some(now);
+                a.anchor = Some(now);
+                moved
+            })
+        });
+        if moved {
+            let _ = lay_out(app, id);
+        }
+    }
+
+    /// `size` 这么大的候选条放在屏幕上哪儿。
+    fn spot_on_screen(
         app: &tauri::AppHandle,
-        id: u64,
         target: isize,
-        word_at: Option<Rect>,
-        size: (f64, f64),
-    ) -> Result<(), String> {
-        let anchor = word_at.or_else(|| caret_edit::system_caret(target));
-        // 在哪块屏幕上:词(或光标、目标窗口)左上角在的那块。
+        anchor: Option<Rect>,
+        size: (i32, i32),
+    ) -> Result<(i32, i32), String> {
+        // 在哪块屏幕上:词(或光标、目标窗口)中间在的那块。
         let about = anchor
             .or_else(|| caret_edit::window_rect(target))
             .unwrap_or(Rect { left: 0, top: 0, right: 0, bottom: 0 });
@@ -313,7 +564,6 @@ mod imp {
             })
             .or(monitors.first())
             .ok_or("找不到屏幕")?;
-        let scale = monitor.scale_factor();
         let work = monitor.work_area();
         let area = Rect {
             left: work.position.x,
@@ -321,79 +571,61 @@ mod imp {
             right: work.position.x + work.size.width as i32,
             bottom: work.position.y + work.size.height as i32,
         };
-        let pixels = (
-            (size.0 * scale).ceil() as i32,
-            (size.1 * scale).ceil() as i32,
-        );
         // 不知道光标在哪:放在录音胶囊待过的地方,用户刚看过那里。
         let anchor = anchor.unwrap_or_else(|| {
-            let middle = (area.left + area.right - pixels.0) / 2;
-            let bottom = area.bottom - (56.0 * scale) as i32;
+            let middle = (area.left + area.right - size.0) / 2;
+            let bottom = area.bottom - (56.0 * monitor.scale_factor()) as i32;
             Rect { left: middle, top: bottom, right: middle, bottom }
         });
-        let (left, top) = place(&anchor, pixels, &area);
-
-        let lang = if crate::i18n::is_en() { "en" } else { "zh" };
-        let window = WebviewWindowBuilder::new(
-            app,
-            label(id),
-            tauri::WebviewUrl::App("alternatives.html".into()),
-        )
-        .inner_size(size.0, size.1)
-        .decorations(false)
-        .always_on_top(true)
-        .skip_taskbar(true)
-        .resizable(false)
-        .shadow(false)
-        // 绝不能拿焦点,理由见 indicator.rs。先不显示:位置要按物理像素摆(几块屏幕缩放不同时,
-        // 建窗口用的逻辑坐标会算错),而 `show()` 在 Windows 上会激活窗口。
-        .focused(false)
-        .focusable(false)
-        .visible(false)
-        .initialization_script(format!("window.__VIF_LANG = '{lang}';"))
-        .title("")
-        .transparent(true)
-        .build()
-        .map_err(|e| e.to_string())?;
-        let _ = window.set_background_color(Some(Color(0, 0, 0, 0)));
-
-        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as *mut c_void;
-        input_watch::set_own_area(Some(Rect {
-            left,
-            top,
-            right: left + pixels.0,
-            bottom: top + pixels.1,
-        }));
-        show_without_focus(hwnd, (left, top), pixels);
-        Ok(())
+        Ok(place(&anchor, size, &area))
     }
 
-    fn show_without_focus(hwnd: *mut c_void, at: (i32, i32), size: (i32, i32)) {
-        #[link(name = "user32")]
-        extern "system" {
-            fn SetWindowPos(
-                hwnd: *mut c_void,
-                after: *mut c_void,
-                x: i32,
-                y: i32,
-                width: i32,
-                height: i32,
-                flags: u32,
-            ) -> i32;
-        }
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowPos(
+            hwnd: *mut c_void,
+            after: *mut c_void,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            flags: u32,
+        ) -> i32;
+    }
+    const NO_SIZE: u32 = 0x0001;
+    const NO_MOVE: u32 = 0x0002;
+    const NO_ORDER: u32 = 0x0004;
+    const NO_ACTIVATE: u32 = 0x0010;
+    const SHOW: u32 = 0x0040;
+    const HIDE: u32 = 0x0080;
+
+    /// 摆在哪、多大(物理像素),要不要显示。不拿焦点。
+    fn put_window(hwnd: *mut c_void, at: (i32, i32), size: (i32, i32), show: bool) {
         const TOPMOST: *mut c_void = -1isize as *mut c_void;
-        const NO_ACTIVATE: u32 = 0x0010;
-        const SHOW: u32 = 0x0040;
         // 第一次挪到缩放不同的屏幕上时,窗口会按那块屏幕自己改一次大小,所以摆两次。
-        for flags in [NO_ACTIVATE, NO_ACTIVATE | SHOW] {
+        for flags in [NO_ACTIVATE, NO_ACTIVATE | if show { SHOW } else { 0 }] {
             unsafe {
                 SetWindowPos(hwnd, TOPMOST, at.0, at.1, size.0, size.1, flags);
             }
         }
     }
 
+    fn hide(hwnd: *mut c_void) {
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                std::ptr::null_mut(),
+                0,
+                0,
+                0,
+                0,
+                NO_SIZE | NO_MOVE | NO_ORDER | NO_ACTIVATE | HIDE,
+            );
+        }
+    }
+
     /// 看着什么时候该收起。
-    async fn watch(app: tauri::AppHandle, id: u64) {
+    async fn watch(app: &tauri::AppHandle, id: u64) {
         loop {
             tokio::time::sleep(Duration::from_millis(50)).await;
             let over = {
@@ -413,10 +645,13 @@ mod imp {
                 }
                 let moved_on = caret_edit::foreground_window() != active.target
                     && !caret_edit::own_window_in_front();
+                if now >= active.until && active.size.is_none() {
+                    log_warn!("[alternatives] 候选条没弹出来:页面没准备好");
+                }
                 now >= active.until || moved_on || !input_watch::untouched()
             };
             if over {
-                close(&app);
+                close(app);
                 return;
             }
         }
@@ -440,6 +675,8 @@ mod imp {
                 active.alternatives.clone(),
             )
         };
+        // 弹得比这句送完还早:先等剪贴板还原、「刚打进去的是哪句」记好,再动它们。
+        crate::wait_for_delivery().await;
         let old = list.iter().find(|a| a.start == start);
         let (Some(old), Some((new_text, new_list))) =
             (old, alternatives::choose(&text, &list, start, option))
@@ -455,8 +692,8 @@ mod imp {
                 context::finish_output(&window, &whole);
                 context::replace_output(&window, &format!("{separator}{text}"), &whole);
                 history::choose_in_latest(app, &text, start, option);
-                // 「碰过没有」刚重新开始看,等轮询线程看过一眼再说。
-                tokio::time::sleep(Duration::from_millis(40)).await;
+                // 「碰过没有」刚重新开始看。
+                tokio::time::sleep(FIRST_LOOK).await;
                 finish(id, |active| {
                     active.text = new_text;
                     active.alternatives = new_list;
@@ -677,16 +914,10 @@ mod tests {
             serde_json::to_value(row).unwrap(),
             serde_json::json!({"start": 1, "before": "王", "word": "瑞", "after": "", "options": ["睿"]})
         );
-    }
-
-    #[test]
-    fn the_window_grows_with_what_it_shows() {
-        let one = rows("给王瑞。", &[alt(2, 3, &["睿"])]);
-        let more = rows("给王瑞。", &[alt(1, 2, &["汪"]), alt(2, 3, &["睿", "锐", "蕊"])]);
-        assert!(size_of(&more).0 > size_of(&one).0);
-        assert_eq!(size_of(&more).1 - size_of(&one).1, ROW_HEIGHT);
-        let long = rows("瑞", &[alt(0, 1, &["很长".repeat(60).as_str()])]);
-        assert_eq!(size_of(&long).0, 640.0);
+        assert_eq!(
+            serde_json::to_value(View::default()).unwrap(),
+            serde_json::json!({"id": 0, "english": false, "rows": []})
+        );
     }
 
     #[test]

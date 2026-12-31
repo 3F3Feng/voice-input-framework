@@ -29,6 +29,15 @@ body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; u
   <div class="level-bar" id="level-bar"><div class="level-fill" id="level"></div></div>
 </div>
 <script>
+// Windows 设置里的「文本大小」会把网页整个放大,窗口却没跟着变大,胶囊两边会被切掉:缩回窗口
+// 装得下的大小。210 是窗口的宽(indicator.rs)。
+function fitWindow() {
+  const capsule = document.querySelector('.indicator');
+  capsule.style.zoom = innerWidth > 0 && innerWidth < 209 ? innerWidth / 210 : '';
+}
+fitWindow();
+window.addEventListener('resize', fitWindow);
+
 const start0 = Date.now();
 let start = start0;
 const timerEl = document.getElementById('timer');

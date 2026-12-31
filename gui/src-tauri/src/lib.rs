@@ -271,6 +271,7 @@ pub fn start_recording_internal(app: &tauri::AppHandle, state: &AppState) -> Res
                     }
                 }
                 let _ = indicator::show(app);
+                alt_popup::prepare(app);
                 Ok(())
             }
             Err(e) => {
@@ -1442,7 +1443,7 @@ async fn auto_input(
         }
         // 前台切换是异步的,马上敲字会落进半路上的窗口。
         tokio::time::sleep(std::time::Duration::from_millis(350)).await;
-        let result = deliver_text(&app, &text, None).await;
+        let result = deliver_text(&app, &text, None, || {}).await;
         // `hide:` 之后整个应用处于「隐藏」状态,之后悬浮胶囊 orderFront 也出不来。
         // 输完就解除隐藏,但不抢前台(主窗口本身已经藏起来了)。
         #[cfg(target_os = "macos")]
@@ -1458,7 +1459,7 @@ async fn auto_input(
         }
         return result;
     }
-    deliver_text(&app, &text, None).await
+    deliver_text(&app, &text, None, || {}).await
 }
 
 /// 转写完成后按设置把结果自动送进用户正在用的窗口,做完发 `auto-input` 给前端弹提示。
@@ -1542,13 +1543,36 @@ async fn auto_output_after_transcribe(
     };
     let text = format!("{separator}{sentence}");
     let text = text.as_str();
+    // 候选条要核对输入框里还是不是这句,所以「读光标前后的文字」关着时不弹。字一进去就弹,
+    // 不等下面剪贴板还原。
+    let offer = window
+        .as_ref()
+        .filter(|w| {
+            popup
+                && !alternatives.is_empty()
+                && excluded
+                    .as_ref()
+                    .is_some_and(|excluded| !context::is_excluded(&w.app, excluded))
+        })
+        .map(|w| {
+            let before = alt_popup::CaretBefore::look();
+            (app.clone(), w.clone(), sentence.to_string(), alternatives, before)
+        });
+    let on_pasted = || {
+        if let Some((app, window, sentence, alternatives, before)) = offer.clone() {
+            tauri::async_runtime::spawn(async move {
+                alt_popup::offer(&app, &window, separator, &sentence, alternatives, before).await;
+            });
+        }
+    };
+    let delivering = Delivering::start();
     let report = match decision {
         input::AutoOutput::Off => return,
         input::AutoOutput::SkipAppInFront => {
             log_info!("[output] 本应用的窗口在前台,这一句没有自动输入");
             input::AutoInputReport::AppInFront
         }
-        input::AutoOutput::Deliver => match deliver_text(app, text, window.as_ref()).await {
+        input::AutoOutput::Deliver => match deliver_text(app, text, window.as_ref(), on_pasted).await {
             Ok(()) => {
                 log_info!(
                     "[output] 自动输入完成({:?},{} 字)",
@@ -1567,20 +1591,13 @@ async fn auto_output_after_transcribe(
             }
             Err(e) => {
                 log_error!("[output] 自动输入失败: {}", e);
+                alt_popup::close(app);
                 input::AutoInputReport::Failed { message: e }
             }
         },
     };
-    let inserted = report == input::AutoInputReport::Inserted;
+    drop(delivering);
     let _ = app.emit("auto-input", report);
-    // 候选条要核对输入框里还是不是这句,所以「读光标前后的文字」关着时不弹。
-    if let (true, Some(window), Some(excluded)) =
-        (inserted && popup && !alternatives.is_empty(), &window, &excluded)
-    {
-        if !context::is_excluded(&window.app, excluded) {
-            alt_popup::offer(app, window, separator, sentence, alternatives).await;
-        }
-    }
 }
 
 /// 本应用的窗口是不是在前台 —— 这时自动输入只会敲给自己。问窗口系统,不问 webview。
@@ -1639,10 +1656,14 @@ async fn on_main_thread<T: Send + 'static>(
 ///
 /// `window`:输进的是哪个窗口,给下一句补标点用(见 `context::separator_for`);不知道、用不着
 /// (上下文感知关着、从历史里重新输入)时 None。
+///
+/// `on_pasted`:按键送出去之后马上叫一声,不等剪贴板还原;自动再贴一次时会再叫。只在知道 `window`
+/// 时叫。
 async fn deliver_text(
     app: &tauri::AppHandle,
     text: &str,
     window: Option<&context::Foreground>,
+    on_pasted: impl Fn() + Send + Sync,
 ) -> Result<(), String> {
     use std::time::Duration;
     use tauri_plugin_clipboard_manager::ClipboardExt;
@@ -1671,6 +1692,7 @@ async fn deliver_text(
         if let (Ok(()), Some(window)) = (&result, window) {
             tokio::time::sleep(KEYS_SETTLE).await;
             context::finish_output(window, text);
+            on_pasted();
         }
         return result;
     }
@@ -1719,6 +1741,7 @@ async fn deliver_text(
         tokio::time::sleep(KEYS_SETTLE).await;
         if let (Ok(_), Some(window)) = (&pressed, window) {
             context::finish_output(window, text);
+            on_pasted();
         }
         // 等目标应用把剪贴板读走再还原。
         tokio::time::sleep(Duration::from_millis(500) - KEYS_SETTLE).await;
@@ -1743,6 +1766,35 @@ async fn deliver_text(
         }
     }
     pasted
+}
+
+/// 正在往别的应用里送几句字:从开始贴,到剪贴板还原、这句记下来为止。
+static DELIVERING: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+struct Delivering;
+
+impl Delivering {
+    fn start() -> Self {
+        DELIVERING.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for Delivering {
+    fn drop(&mut self) {
+        DELIVERING.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// 等正在送的那句送完。最多等两秒:剪贴板一直被占着时别卡住候选条。
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+async fn wait_for_delivery() {
+    let started = std::time::Instant::now();
+    while DELIVERING.load(std::sync::atomic::Ordering::SeqCst) > 0
+        && started.elapsed() < std::time::Duration::from_secs(2)
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 /// 等剪贴板空出来就按 Ctrl+V。没按时 false:等了 `clipboard_busy::WAIT_LIMIT` 还占着,或者
@@ -2596,6 +2648,7 @@ pub fn run() {
             history::history_choose_alternative,
             history::history_clear,
             alt_popup::alternatives_popup_state,
+            alt_popup::alternatives_popup_fit,
             alt_popup::alternatives_popup_choose,
             alt_popup::alternatives_popup_close,
         ])
